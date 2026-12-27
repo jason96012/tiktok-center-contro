@@ -76,6 +76,7 @@ export default function PlayerPage(): JSX.Element {
 
       <div className="grid gap-6 lg:grid-cols-3">
         <Card title="目前播放" className="lg:col-span-2">
+          {nowPlaying?.errorDetail && <p role="status" className="mb-3 text-amber-200">{nowPlaying.errorDetail}</p>}
           {item ? (
             <div className="space-y-4">
               <div className="relative overflow-hidden rounded-2xl border border-white/[0.07]">

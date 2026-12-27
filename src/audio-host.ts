@@ -187,14 +187,21 @@ interface YTPlayer {
   getCurrentTime(): number;
   getDuration(): number;
   getPlayerState(): number;
+  getVideoUrl(): string;
   destroy(): void;
 }
 
 let player: YTPlayer | null = null;
 let playerReady = false;
-let pendingVideo: { videoId: string; startSec?: number; volume: number } | null = null;
+type MusicRequest = { videoId: string; startSec?: number; volume: number; requestId?: string };
+let pendingVideo: MusicRequest | null = null;
+let playerInit: Promise<void> | null = null;
+let apiLoad: Promise<void> | null = null;
+let playbackTimer: ReturnType<typeof setTimeout> | undefined;
+let currentMusic: { requestId?: string; videoId?: string; assetId?: string } | null = null;
 let progressTimer: ReturnType<typeof setInterval> | null = null;
 let baseMusicVolume = 70;
+let musicFade: ReturnType<typeof setInterval> | undefined;
 
 declare global {
   interface Window {
@@ -208,28 +215,56 @@ declare global {
 
 function loadYouTubeApi(): Promise<void> {
   if (window.YT?.Player) return Promise.resolve();
-  return new Promise((resolve) => {
-    const existing = document.querySelector('script[data-yt-api]');
-    if (!existing) {
-      const script = document.createElement('script');
-      script.src = 'https://www.youtube.com/iframe_api';
-      script.setAttribute('data-yt-api', '1');
-      document.head.appendChild(script);
-    }
-    window.onYouTubeIframeAPIReady = () => resolve();
+  apiLoad ??= new Promise<void>((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = 'https://www.youtube.com/iframe_api';
+    const fail = () => {
+      clearTimeout(timeout);
+      script.remove();
+      delete window.onYouTubeIframeAPIReady;
+      reject(new Error('YouTube IFrame API 無法載入，請檢查網路連線'));
+    };
+    const timeout = setTimeout(fail, 10000);
+    script.onerror = fail;
+    window.onYouTubeIframeAPIReady = () => {
+      clearTimeout(timeout);
+      delete window.onYouTubeIframeAPIReady;
+      resolve();
+    };
+    document.head.appendChild(script);
+  }).catch((error) => {
+    apiLoad = null;
+    throw error;
   });
+  return apiLoad;
 }
 
-async function ensurePlayer(): Promise<void> {
-  if (player && playerReady) return;
+function ensurePlayer(): Promise<void> {
+  if (player && playerReady) return Promise.resolve();
+  playerInit ??= createPlayer().finally(() => { playerInit = null; });
+  return playerInit;
+}
+
+async function createPlayer(): Promise<void> {
   await loadYouTubeApi();
-  if (!window.YT) return;
+  const YT = window.YT;
+  if (!YT) throw new Error('YouTube IFrame API 未就緒');
   const holder = document.getElementById('player');
-  if (!holder) return;
+  if (!holder) throw new Error('找不到可見的 YouTube 播放器');
   const frame = document.getElementById('playerFrame');
   const width = Math.max(320, Math.round(frame?.clientWidth ?? 480));
-  const height = Math.max(180, Math.round(frame?.clientHeight ?? Math.round((width * 9) / 16)));
-  player = new window.YT.Player(holder, {
+  const height = Math.max(200, Math.round(frame?.clientHeight ?? Math.round((width * 9) / 16)));
+  return new Promise<void>((resolve, reject) => {
+    const timeout = setTimeout(() => {
+      player?.destroy();
+      player = null;
+      playerReady = false;
+      const replacement = document.createElement('div');
+      replacement.id = 'player';
+      frame?.appendChild(replacement);
+      reject(new Error('YouTube 播放器初始化逾時'));
+    }, 10000);
+    player = new YT.Player(holder, {
     width,
     height,
     // 官方規範：播放器必須可見且不可被縮到看不見；控制列保留給使用者（也讓廣告可正常顯示）
@@ -246,38 +281,55 @@ async function ensurePlayer(): Promise<void> {
       onReady: () => {
         playerReady = true;
         log('YouTube 播放器就緒');
-        if (pendingVideo) {
-          const next = pendingVideo;
-          pendingVideo = null;
-          void playMusic(next);
-        }
+        clearTimeout(timeout);
+        resolve();
       },
       onStateChange: (event: { data: number }) => {
         const state = window.YT?.PlayerState;
-        if (!state) return;
+        if (!state || !currentMusic?.videoId) return;
+        if (event.data === state.PLAYING || event.data === state.ENDED) {
+          const url = player?.getVideoUrl?.();
+          if (url && new URL(url).searchParams.get('v') !== currentMusic.videoId) return;
+          clearTimeout(playbackTimer);
+        }
         if (event.data === state.ENDED) {
           log('音樂播放結束');
-          send('music.ended', { source: 'youtube', videoId: currentVideoId });
+          sendMusic('music.ended', { source: 'youtube' });
           stopProgress();
         } else if (event.data === state.PLAYING) {
           setMode('播放中');
-          send('music.started', { source: 'youtube', videoId: currentVideoId });
+          sendMusic('music.started', { source: 'youtube' });
           startProgress();
         } else if (event.data === state.PAUSED) {
           setMode('已暫停');
           stopProgress();
+          sendMusic('music.paused', {});
         } else if (event.data === state.BUFFERING) {
           setMode('載入中');
         }
       },
+      onAutoplayBlocked: () => {
+        if (!currentMusic?.videoId) return;
+        clearTimeout(playbackTimer);
+        showHint();
+        setMode('等待手動播放');
+        sendMusic('music.waiting', { code: 'E_AUTOPLAY_BLOCKED', message: '請在音訊視窗的 YouTube 播放器按下播放' });
+      },
       onError: (event: { data: number }) => {
+        if (!currentMusic?.videoId) return;
+        clearTimeout(playbackTimer);
         const reason = errorReason(event.data);
-        log(`播放失敗：${reason}`);
-        send('music.error', { message: reason });
+        log(`播放失敗（${event.data}）：${reason}`);
+        sendMusic('music.error', { code: event.data, message: reason });
         stopProgress();
       }
     }
+    });
   });
+}
+
+function sendMusic(type: string, detail: Record<string, unknown>): void {
+  if (currentMusic) send(type, { ...currentMusic, ...detail });
 }
 
 function errorReason(code: number): string {
@@ -291,46 +343,42 @@ function errorReason(code: number): string {
     case 101:
     case 150:
       return '影片不允許嵌入播放';
+    case 153:
+      return 'YouTube 無法辨識嵌入來源（153）';
     default:
-      return '無法播放這部影片';
+      return `YouTube 播放失敗（${code}）`;
   }
 }
 
-async function playMusic(payload: { videoId: string; startSec?: number; volume: number }): Promise<void> {
-  baseMusicVolume = payload.volume;
-  mix.music = payload.volume;
+async function playMusic(payload: MusicRequest): Promise<void> {
+  clearTimeout(playbackTimer);
+  currentMusic = null;
   stopLocal();
-  document.getElementById('localPlayer')?.classList.remove('active');
-  if (!player || !playerReady) {
-    pendingVideo = payload;
-    await ensurePlayer();
-    return;
-  }
-  currentVideoId = payload.videoId;
+  stopProgress();
+  pendingVideo = payload;
+  document.getElementById('hint')?.classList.remove('show');
+  setMode('載入中');
   try {
-    setMode('載入中');
+    await ensurePlayer();
+    if (pendingVideo !== payload || !player) return;
+    currentMusic = { requestId: payload.requestId, videoId: payload.videoId };
+    baseMusicVolume = payload.volume;
+    if (!mix.ducking) mix.music = payload.volume;
     player.loadVideoById({ videoId: payload.videoId, startSeconds: payload.startSec ?? 0 });
     player.setVolume(Math.round(mix.music));
-    player.playVideo();
-    log(`開始播放 ${payload.videoId}（官方播放器，可見）`);
-    // 瀏覽器可能要求先有一次手動操作才允許播放：如實告知使用者，不假裝正在播
-    window.setTimeout(() => {
-      if (!player || !playerReady) return;
-      const state = player.getPlayerState?.();
-      if (state !== 1 && state !== 3) {
-        showHint();
-        setMode('等待手動播放');
-        send('music.error', { code: 'E_AUTOPLAY_BLOCKED', message: '請在音樂播放器視窗按一次播放鍵' });
-      }
-    }, 2500);
-  } catch (err) {
-    send('music.error', { message: String(err) });
+    playbackTimer = setTimeout(() => {
+      if (pendingVideo !== payload || player?.getPlayerState() === 1) return;
+      sendMusic('music.error', { code: 'E_PLAYER_TIMEOUT', message: '播放器在 30 秒內未開始播放' });
+    }, 30000);
+  } catch (error) {
+    if (pendingVideo !== payload) return;
+    currentMusic = { requestId: payload.requestId, videoId: payload.videoId };
+    sendMusic('music.error', { code: 'E_PLAYER_INIT', message: String(error) });
   }
 }
 
 /* ------------------------------ 本機音樂（合規的背景音樂） ------------------------------ */
 
-let currentVideoId = '';
 let localAudio: HTMLAudioElement | null = null;
 
 function setMode(text: string): void {
@@ -343,9 +391,12 @@ function showHint(): void {
 }
 
 /** 播放使用者自己的音樂檔（已上傳到素材庫）：不經 YouTube，無播放器規範問題 */
-async function playLocal(payload: { assetId?: string; url?: string; title?: string; volume: number }): Promise<void> {
+async function playLocal(payload: { assetId?: string; url?: string; title?: string; volume: number; requestId?: string }): Promise<void> {
   const localEl = document.getElementById('localPlayer') as HTMLAudioElement | null;
   if (!localEl) return;
+  pendingVideo = null;
+  clearTimeout(playbackTimer);
+  currentMusic = { requestId: payload.requestId, assetId: payload.assetId };
   player?.stopVideo();
   stopProgress();
   baseMusicVolume = payload.volume;
@@ -356,11 +407,11 @@ async function playLocal(payload: { assetId?: string; url?: string; title?: stri
   try {
     await localEl.play();
     setMode('播放本機音樂');
-    send('music.started', { source: 'local', assetId: payload.assetId ?? '', title: payload.title ?? '' });
+    sendMusic('music.started', { source: 'local', assetId: payload.assetId ?? '', title: payload.title ?? '' });
     startLocalProgress();
     log(`播放本機音樂：${payload.title ?? payload.assetId ?? ''}`);
   } catch (err) {
-    send('music.error', { code: 'E_LOCAL_AUTOPLAY_BLOCKED', message: String(err) });
+    sendMusic('music.error', { code: 'E_LOCAL_AUTOPLAY_BLOCKED', message: String(err) });
     showHint();
   }
 }
@@ -379,7 +430,7 @@ function startLocalProgress(): void {
   stopProgress();
   progressTimer = setInterval(() => {
     if (!localAudio) return;
-    send('music.progress', {
+    sendMusic('music.progress', {
       positionSec: Math.max(0, Math.round(localAudio.currentTime)),
       durationSec: Math.max(0, Math.round(localAudio.duration || 0)),
       source: 'local'
@@ -388,6 +439,7 @@ function startLocalProgress(): void {
 }
 
 function applyMusicVolume(): void {
+  if (localAudio && currentMusic?.assetId) localAudio.volume = Math.max(0, Math.min(1, mix.music / 100));
   if (!player || !playerReady) return;
   // 音樂音量 = 使用者設定 × 閃避比例；以 250ms 分 10 段平滑過渡，避免「啪」的爆音
   // mix.music 由主程序算出（含閃避），是唯一音量來源，避免兩邊各算一次
@@ -401,11 +453,12 @@ function smoothVolume(from: number, to: number, durationMs: number): void {
   const steps = 10;
   const stepMs = Math.max(20, Math.round(durationMs / steps));
   let index = 0;
-  const timer = setInterval(() => {
+  clearInterval(musicFade);
+  musicFade = setInterval(() => {
     index += 1;
     const value = from + ((to - from) * index) / steps;
     player?.setVolume(Math.max(0, Math.min(100, Math.round(value))));
-    if (index >= steps) clearInterval(timer);
+    if (index >= steps) clearInterval(musicFade);
   }, stepMs);
 }
 
@@ -413,7 +466,7 @@ function startProgress(): void {
   stopProgress();
   progressTimer = setInterval(() => {
     if (!player || !playerReady) return;
-    send('music.progress', {
+    sendMusic('music.progress', {
       positionSec: Math.max(0, Math.round(player.getCurrentTime())),
       durationSec: Math.max(0, Math.round(player.getDuration()))
     });
@@ -524,23 +577,64 @@ function stopVoice(): void {
 
 /* ------------------------------ 音效 ------------------------------ */
 
-async function playEffect(payload: { url: string; volume: number }): Promise<void> {
+interface EffectPlayback {
+  id: string;
+  group: string;
+  test?: boolean;
+  url: string;
+  volume: number;
+  maxSeconds?: number;
+}
+
+const activeEffects = new Map<string, { playback: EffectPlayback; stop: () => void }>();
+
+async function playEffect(payload: EffectPlayback): Promise<void> {
   ensureContext();
-  if (!context || !effectGain) return;
+  if (!context || !effectGain || !payload.id || activeEffects.has(payload.id)) return;
+  // 每個事件類別一次只播放一個聲音，避免密集進場互相疊加。
+  for (const entry of activeEffects.values()) {
+    if (entry.playback.group === payload.group && entry.playback.test === payload.test) entry.stop();
+  }
+  const audioContext = context;
+  const output = effectGain;
+  const controller = new AbortController();
+  let source: AudioBufferSourceNode | undefined;
+  let gain: GainNode | undefined;
+  let started = false;
+  const stop = () => {
+    if (activeEffects.get(payload.id)?.stop !== stop) return;
+    activeEffects.delete(payload.id);
+    clearTimeout(timeout);
+    controller.abort();
+    if (source) {
+      source.onended = null;
+      if (started) source.stop();
+      source.disconnect();
+    }
+    gain?.disconnect();
+    if (started) send('effect.ended', { id: payload.id });
+  };
+  const timeout = setTimeout(stop, 8000);
+  activeEffects.set(payload.id, { playback: payload, stop });
   try {
-    const res = await fetch(payload.url, { credentials: 'same-origin', headers: { 'x-tla-token': TOKEN } });
-    const buffer = await context.decodeAudioData(await res.arrayBuffer());
-    const source = context.createBufferSource();
+    const res = await fetch(payload.url, { credentials: 'same-origin', headers: { 'x-tla-token': TOKEN }, signal: controller.signal });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const buffer = await audioContext.decodeAudioData(await res.arrayBuffer());
+    if (controller.signal.aborted) return;
+    clearTimeout(timeout);
+    source = audioContext.createBufferSource();
     source.buffer = buffer;
-    effectGain.gain.setValueAtTime(Math.max(0.0001, (mix.effect / 100) * (payload.volume / 100)), context.currentTime);
-    source.connect(effectGain);
+    gain = audioContext.createGain();
+    gain.gain.value = Math.max(0, Math.min(1, payload.volume / 100));
+    source.connect(gain).connect(output);
+    source.onended = stop;
+    source.start(0, 0, Math.min(buffer.duration, payload.maxSeconds ?? 5));
+    started = true;
     effectPlayCount += 1;
-    send('effect.started', {});
-    source.onended = () => send('effect.ended', {});
-    source.start();
+    send('effect.started', { id: payload.id });
   } catch (err) {
-    log(`音效播放失敗：${String(err)}`);
-    send('effect.ended', {});
+    if (!controller.signal.aborted) log(`音效播放失敗：${String(err)}`);
+    stop();
   }
 }
 
@@ -573,10 +667,11 @@ document.addEventListener('DOMContentLoaded', () => {
   localEl?.addEventListener('ended', () => {
     setMode('待命');
     stopProgress();
-    send('music.ended', { source: 'local' });
+    sendMusic('music.ended', { source: 'local' });
   });
   localEl?.addEventListener('error', () => {
-    send('music.error', { code: 'E_LOCAL_DECODE', message: '本機音樂檔無法播放' });
+    if (!currentMusic?.assetId) return;
+    sendMusic('music.error', { code: 'E_LOCAL_DECODE', message: '本機音樂檔無法播放' });
   });
 });
 
@@ -611,6 +706,7 @@ function connect(): void {
       case 'music.play': {
         const payload = message.data as {
           videoId?: string;
+          requestId?: string;
           assetId?: string;
           url?: string;
           title?: string;
@@ -618,16 +714,23 @@ function connect(): void {
           volume: number;
         };
         if (payload.assetId || payload.url) void playLocal({ ...payload, volume: payload.volume });
-        else if (payload.videoId) void playMusic({ videoId: payload.videoId, startSec: payload.startSec, volume: payload.volume });
+        else if (payload.videoId) void playMusic({ videoId: payload.videoId, startSec: payload.startSec, volume: payload.volume, requestId: payload.requestId });
         break;
       }
       case 'music.pause':
-        player?.pauseVideo();
+        if (currentMusic?.assetId) localAudio?.pause(); else player?.pauseVideo();
         break;
       case 'music.resume':
-        player?.playVideo();
+        if (currentMusic?.assetId && localAudio) {
+          void localAudio.play().then(() => sendMusic('music.started', { source: 'local' })).catch((error) => {
+            sendMusic('music.waiting', { message: String(error) });
+          });
+        } else player?.playVideo();
         break;
       case 'music.stop':
+        pendingVideo = null;
+        currentMusic = null;
+        clearTimeout(playbackTimer);
         player?.stopVideo();
         stopLocal();
         setMode('待命');
@@ -641,8 +744,15 @@ function connect(): void {
         break;
       }
       case 'effect.play':
-        void playEffect(message.data as { url: string; volume: number });
+        void playEffect(message.data as EffectPlayback);
         break;
+      case 'effect.stop': {
+        const filter = message.data as { all?: boolean; testOnly?: boolean; groups?: string[] };
+        for (const entry of activeEffects.values()) {
+          if (filter.all || (filter.testOnly && entry.playback.test) || filter.groups?.includes(entry.playback.group)) entry.stop();
+        }
+        break;
+      }
       case 'test.tone':
         playTestTone((message.data as { id?: string } | undefined)?.id ?? `tone-${Date.now()}`);
         break;
@@ -665,6 +775,7 @@ function connect(): void {
     }
   };
   socket.onclose = () => {
+    for (const entry of activeEffects.values()) entry.stop();
     setTimeout(connect, Math.min(10_000, retry));
     retry = Math.min(10_000, retry * 1.8);
   };
@@ -672,7 +783,6 @@ function connect(): void {
 
 /* ------------------------------ 啟動 ------------------------------ */
 
-void ensurePlayer().catch(() => undefined);
 connect();
 log('音訊主機啟動');
 

@@ -1,8 +1,10 @@
+import { randomUUID } from 'node:crypto';
+import { settings } from './settings.js';
 import { EventEmitter } from 'node:events';
 import { assets } from './assets.js';
 import { mediaUrl } from './localtoken.js';
 import { logger } from './logger.js';
-import type { AnimationRule, LiveEvent } from '../../shared/types.js';
+import type { AnimationRule, EffectGroup, LiveEvent } from '../../shared/types.js';
 
 /**
  * 動畫 / 特效引擎
@@ -16,6 +18,9 @@ import type { AnimationRule, LiveEvent } from '../../shared/types.js';
 
 export interface ActiveAnimation {
   id: string;
+  test: boolean;
+  visible: boolean;
+  trigger: AnimationRule['trigger'];
   ruleId: string;
   ruleName: string;
   assetId: string | null;
@@ -37,6 +42,7 @@ export interface AnimationDispatch {
   url: string | null;
   /** 要同時播放的音效網址（由音訊主機播放，才會經過統一的音量與閃避控制） */
   soundUrl: string | null;
+  soundSeconds: number;
 }
 
 /**
@@ -57,7 +63,7 @@ const MAX_QUEUE = 20;
 
 export class AnimationEngine extends EventEmitter {
   private queue: AnimationDispatch[] = [];
-  private active = new Map<string, NodeJS.Timeout>();
+  private active = new Map<string, { timer: NodeJS.Timeout; animation: ActiveAnimation }>();
   private cooldowns = new Map<string, number>();
   private eventSeen = new Set<string>();
   private dropped = 0;
@@ -68,9 +74,7 @@ export class AnimationEngine extends EventEmitter {
   }
 
   listActive(): ActiveAnimation[] {
-    return Array.from(this.active.keys())
-      .map((id) => this.queue.find((d) => d.animation.id === id)?.animation)
-      .filter((a): a is ActiveAnimation => Boolean(a));
+    return Array.from(this.active.values(), ({ animation }) => animation);
   }
 
   /** 由事件匯流排呼叫：找出符合的規則並派送 */
@@ -100,6 +104,14 @@ export class AnimationEngine extends EventEmitter {
       })
       .sort((a, b) => b.priority - a.priority);
 
+    const fallback = this.profile(trigger);
+    if (!matches.length && fallback?.sound && fallback.soundAsset !== 'none') {
+      const soundOnly = this.buildDispatch(this.makeTestRule(trigger), null, event.viewer, '', event.source === 'simulator');
+      soundOnly.animation.visible = false;
+      this.push(soundOnly);
+      return;
+    }
+
     for (const rule of matches) {
       const key = `${rule.id}:${event.viewer?.uniqueId ?? 'any'}`;
       const last = this.cooldowns.get(key) ?? 0;
@@ -119,7 +131,7 @@ export class AnimationEngine extends EventEmitter {
   /** 直接觸發（模擬預覽 / 測試按鈕），不需要真實直播事件 */
   triggerRule(rule: AnimationRule, viewer?: { uniqueId: string; nickname: string }): AnimationDispatch | null {
     const builtin = builtinForTrigger(rule.trigger);
-    const dispatch = this.buildDispatch(rule, builtin, viewer, '測試觸發');
+    const dispatch = this.buildDispatch(rule, builtin, viewer, '測試觸發', true);
     return this.push(dispatch);
   }
 
@@ -135,7 +147,7 @@ export class AnimationEngine extends EventEmitter {
             : event.type === 'share'
               ? `${event.viewer?.nickname ?? '觀眾'} 分享了直播`
               : `${event.viewer?.nickname ?? '觀眾'} 互動`;
-    const dispatch = this.buildDispatch(rule, builtin, event.viewer, text);
+    const dispatch = this.buildDispatch(rule, builtin, event.viewer, text, event.source === 'simulator');
     this.push(dispatch);
   }
 
@@ -143,12 +155,17 @@ export class AnimationEngine extends EventEmitter {
     rule: AnimationRule,
     builtin: string | null,
     viewer: { uniqueId: string; nickname: string; avatarUrl?: string } | undefined,
-    text: string
+    text: string,
+    test: boolean
   ): AnimationDispatch {
+    const profile = this.profile(rule.trigger);
     const asset = rule.assetId ? assets.get(rule.assetId) : null;
     const assetIsAudio = asset?.kind === 'audio';
     const animation: ActiveAnimation = {
-      id: `anim-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      id: `anim-${randomUUID()}`,
+      test,
+      trigger: rule.trigger,
+      visible: profile?.animation !== false && rule.enabled,
       ruleId: rule.id,
       ruleName: rule.name,
       assetId: asset?.id ?? null,
@@ -157,30 +174,40 @@ export class AnimationEngine extends EventEmitter {
       position: rule.position,
       scale: rule.scale,
       durationSec: rule.durationSec,
-      volume: rule.volume,
+      volume: profile?.volume ?? rule.volume,
       viewer,
       text,
       startedAt: 0,
       endsAt: 0
     };
-    // 音效網址：使用者上傳的音效優先；沒有指定素材時用對應的內建音效
-    let soundUrl: string | null = null;
-    if (asset && assetIsAudio) {
-      soundUrl = mediaUrl(asset.id);
-    } else if (!asset) {
-      const wanted = DEFAULT_SOUND_BY_TRIGGER[rule.trigger] ?? 'notify-soft';
-      const found = assets.list().find((a) => a.kind === 'audio' && a.name.includes(wanted));
-      if (found) soundUrl = mediaUrl(found.id);
-    }
-
+    const sound = this.resolveSound(rule, assetIsAudio ? asset?.id : undefined);
     return {
       animation,
       url: asset && !assetIsAudio ? mediaUrl(asset.id) : null,
-      soundUrl
+      soundUrl: sound ? mediaUrl(sound.id) : null,
+      soundSeconds: profile?.maxSeconds ?? rule.durationSec
     };
   }
 
+  private profile(trigger: AnimationRule['trigger']) {
+    return settings.get().effects?.[trigger as EffectGroup];
+  }
+
+  resolveSound(rule: Pick<AnimationRule, 'trigger' | 'soundAsset'>, legacyAsset?: string) {
+    const profile = this.profile(rule.trigger);
+    if (profile?.sound === false || profile?.soundAsset === 'none') return null;
+    const selected = rule.soundAsset || (profile?.soundAsset === 'builtin' ? legacyAsset : profile?.soundAsset) || legacyAsset || 'builtin';
+    if (selected === 'none') return null;
+    if (selected !== 'builtin') {
+      const asset = assets.get(selected);
+      return asset?.kind === 'audio' ? asset : null;
+    }
+    const name = DEFAULT_SOUND_BY_TRIGGER[rule.trigger] ?? 'notify-soft';
+    return assets.list().find((asset) => asset.kind === 'audio' && asset.name === name) ?? null;
+  }
+
   private push(dispatch: AnimationDispatch): AnimationDispatch | null {
+    if (!dispatch.animation.visible && !dispatch.soundUrl) return null;
     if (this.active.size >= MAX_CONCURRENT) {
       // 已達同時播放上限：比對優先權，低的直接丟棄（避免卡頓）
       if (this.queue.length >= MAX_QUEUE) {
@@ -189,7 +216,6 @@ export class AnimationEngine extends EventEmitter {
       }
     }
     this.queue.push(dispatch);
-    this.queue.sort((a, b) => b.animation.durationSec - a.animation.durationSec);
     this.flush();
     return dispatch;
   }
@@ -206,7 +232,9 @@ export class AnimationEngine extends EventEmitter {
     const now = Date.now();
     dispatch.animation.startedAt = now;
     dispatch.animation.endsAt = now + dispatch.animation.durationSec * 1000;
-    this.active.set(dispatch.animation.id, setTimeout(() => this.finish(dispatch.animation.id, 'timeout'), dispatch.animation.durationSec * 1000 + 300));
+    const seconds = dispatch.animation.visible ? dispatch.animation.durationSec : dispatch.soundSeconds;
+    const timer = setTimeout(() => this.finish(dispatch.animation.id, 'timeout'), seconds * 1000 + 300);
+    this.active.set(dispatch.animation.id, { timer, animation: dispatch.animation });
     this.played += 1;
     this.emit('play', dispatch);
     logger.info('animation', `播放：${dispatch.animation.ruleName}（${dispatch.animation.durationSec}s）`);
@@ -214,23 +242,25 @@ export class AnimationEngine extends EventEmitter {
 
   /** 由圖層回報播放結束（正常結束），或逾時自動收尾 */
   finish(id: string, reason: 'ended' | 'timeout' | 'error' = 'ended'): void {
-    const timer = this.active.get(id);
-    if (timer) {
-      clearTimeout(timer);
-      this.active.delete(id);
-    }
-    this.queue = this.queue.filter((d) => d.animation.id !== id);
-    if (reason !== 'ended') logger.warn('animation', `動畫 ${reason === 'timeout' ? '逾時未回報，已自動清理' : '播放失敗'}：${id}`);
+    const entry = this.active.get(id);
+    if (!entry) return;
+    clearTimeout(entry.timer);
+    this.active.delete(id);
     this.emit('finished', { id, reason });
     this.flush();
   }
 
-  /** Watchdog 呼叫：清掉所有殘留動畫 */
-  clearAll(): void {
-    for (const [, timer] of this.active) clearTimeout(timer);
-    this.active.clear();
-    this.queue = [];
-    this.emit('cleared');
+  clearAll(testOnly = false): void {
+    const ids: string[] = [];
+    this.queue = testOnly ? this.queue.filter(({ animation }) => !animation.test) : [];
+    for (const [id, entry] of this.active) {
+      if (testOnly && !entry.animation.test) continue;
+      clearTimeout(entry.timer);
+      this.active.delete(id);
+      ids.push(id);
+    }
+    this.emit('cleared', { ids, testOnly });
+    this.flush();
   }
 
   /** 模擬觸發用的快速建立 */

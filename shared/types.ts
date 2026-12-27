@@ -139,6 +139,18 @@ export type AnimationTrigger =
   | 'like'
   | 'song_request';
 
+export const EFFECT_GROUPS = ['member', 'vip_member', 'gift'] as const;
+export type EffectGroup = (typeof EFFECT_GROUPS)[number];
+
+export interface EffectProfile {
+  animation: boolean;
+  sound: boolean;
+  voice: boolean;
+  soundAsset: string;
+  volume: number;
+  maxSeconds: number;
+}
+
 export interface AnimationRule {
   id: string;
   name: string;
@@ -151,6 +163,7 @@ export interface AnimationRule {
   /** 送禮數量門檻 */
   minGiftCount: number;
   assetId: string;
+  soundAsset?: string;
   position: 'fullscreen' | 'top' | 'center' | 'bottom' | 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
   scale: number; // 10 - 150 (%)
   durationSec: number;
@@ -218,6 +231,7 @@ export interface AppSettings {
   obs: ObsSettings;
   overlays: Record<OverlayKind, OverlaySettings>;
   animations: AnimationRule[];
+  effects: Record<EffectGroup, EffectProfile>;
   vipViewers: string[];
   /** 管理員（可使用切歌等管理指令） */
   adminViewers: string[];
@@ -237,6 +251,7 @@ export interface Song {
   channelTitle: string;
   durationSec: number;
   thumbnailUrl: string;
+  alternatives?: Array<Pick<Song, 'videoId' | 'title' | 'channelTitle' | 'durationSec' | 'thumbnailUrl'>>;
   source: 'search' | 'url' | 'playlist' | 'simulator' | 'local';
   /** 本機音樂（已上傳的授權音樂檔）才會有這個欄位；有值就不經 YouTube */
   assetId?: string;
@@ -244,7 +259,7 @@ export interface Song {
   addedAt: number;
 }
 
-export type QueueItemStatus = 'pending_approval' | 'queued' | 'playing' | 'played' | 'failed' | 'rejected' | 'skipped';
+export type QueueItemStatus = 'pending_approval' | 'queued' | 'loading' | 'playing' | 'played' | 'failed' | 'rejected' | 'skipped';
 
 export interface QueueItem extends Song {
   status: QueueItemStatus;

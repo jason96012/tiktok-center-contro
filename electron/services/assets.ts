@@ -31,6 +31,7 @@ const ALLOWED: AllowedType[] = [
   { kind: 'image', ext: '.gif', mime: 'image/gif', verify: (b) => b.subarray(0, 6).toString('ascii') === 'GIF89a' || b.subarray(0, 6).toString('ascii') === 'GIF87a' },
   { kind: 'image', ext: '.png', mime: 'image/png', verify: (b) => b.subarray(1, 4).toString('ascii') === 'PNG' },
   { kind: 'image', ext: '.jpg', mime: 'image/jpeg', verify: (b) => b.subarray(0, 2).toString('hex') === 'ffd8' },
+  { kind: 'audio', ext: '.ogg', mime: 'audio/ogg', verify: (b) => b.subarray(0, 4).toString('ascii') === 'OggS' },
   { kind: 'audio', ext: '.mp3', mime: 'audio/mpeg', verify: (b) => b.subarray(0, 3).toString('ascii') === 'ID3' || b[0] === 0xff },
   { kind: 'audio', ext: '.wav', mime: 'audio/wav', verify: (b) => b.subarray(0, 4).toString('ascii') === 'RIFF' },
   { kind: 'audio', ext: '.m4a', mime: 'audio/mp4', verify: (b) => b.length > 12 && b.subarray(4, 8).toString('ascii') === 'ftyp' },

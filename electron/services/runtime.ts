@@ -1,3 +1,6 @@
+import { containsProfanity } from '../../shared/sanitize.js';
+import { randomUUID } from 'node:crypto';
+import type { EffectGroup } from '../../shared/types.js';
 import { traceTikTok } from './tiktok-trace.js';
 import { EventEmitter } from 'node:events';
 import { bus } from './bus.js';
@@ -63,6 +66,9 @@ export class Runtime extends EventEmitter {
   private duckSafetyTimer: NodeJS.Timeout | null = null;
   private audioHostConnected = false;
   private musicStalledSince = 0;
+  private musicRequestId = '';
+  private musicWaitingSince = 0;
+  private triedCandidates = new Set<string>();
   private lastYoutubeError = '';
   private lastYoutubeErrorAt = 0;
   /** 真實訊號（給八態判定用，全部來自實際事件，不使用設定開關推論） */
@@ -81,20 +87,27 @@ export class Runtime extends EventEmitter {
      *  - 視覺送到圖層（含素材網址，音效素材不會誤送成影片）
      *  - 音效送到音訊主機（統一經過音量與閃避控制）
      */
-    animations.on('play', (dispatch: { animation: Record<string, unknown>; url: string | null; soundUrl: string | null }) => {
-      this.emitMessage({
-        target: 'overlay',
-        type: 'animation',
-        data: { ...dispatch.animation, url: dispatch.url }
-      });
-      this.emitMessage({ target: 'ui', type: 'animation.preview', data: dispatch.animation });
-      if (dispatch.soundUrl) {
-        this.emitMessage({
-          target: 'audio',
-          type: 'effect.play',
-          data: { url: dispatch.soundUrl, volume: Number(dispatch.animation.volume ?? 80) }
-        });
+    animations.on('play', (dispatch: import('./animations.js').AnimationDispatch) => {
+      const { animation } = dispatch;
+      if (animation.visible) {
+        this.emitMessage({ target: 'overlay', type: 'animation', data: { ...animation, url: dispatch.url } });
+        this.emitMessage({ target: 'ui', type: 'animation.preview', data: animation });
       }
+      const profile = settings.get().effects[animation.trigger as EffectGroup];
+      if (dispatch.soundUrl && profile?.sound !== false && profile?.soundAsset !== 'none') {
+        this.emitMessage({ target: 'audio', type: 'effect.play', data: {
+          id: animation.id, group: animation.trigger, test: animation.test, url: dispatch.soundUrl,
+          volume: profile?.volume ?? animation.volume, maxSeconds: profile?.maxSeconds ?? dispatch.soundSeconds
+        } });
+      }
+    });
+    animations.on('cleared', (data: { ids: string[]; testOnly: boolean }) => {
+      this.emitMessage({ target: 'overlay', type: 'animation.clear', data });
+      this.emitMessage({ target: 'audio', type: 'effect.stop', data: data.testOnly ? { testOnly: true } : { all: true } });
+    });
+    settings.on('changed', (next: AppSettings) => {
+      const groups = Object.entries(next.effects).filter(([, profile]) => !profile.sound || profile.soundAsset === 'none').map(([group]) => group);
+      if (groups.length) this.emitMessage({ target: 'audio', type: 'effect.stop', data: { groups } });
     });
     /**
      * 音樂閃避的實際套用點：
@@ -107,7 +120,7 @@ export class Runtime extends EventEmitter {
     });
 
     animations.on('finished', (payload: { id: string; reason: string }) => {
-      // 圖層自己會收掉畫面；這裡僅用於讓控制台即時反映狀態
+      if (payload.reason !== 'ended') this.emitMessage({ target: 'overlay', type: 'animation.remove', data: { id: payload.id } });
       this.pushStatus();
       void payload;
     });
@@ -216,6 +229,7 @@ export class Runtime extends EventEmitter {
       }
     } else {
       audioRouter.unduck('voice');
+      for (const reason of audioRouter.activeDucks()) if (reason.startsWith('effect:')) audioRouter.unduck(reason);
       tts.setSpeaking(false);
     }
     this.pushStatus();
@@ -242,25 +256,26 @@ export class Runtime extends EventEmitter {
 
   /** Watchdog 呼叫：播放器沒有回應時自動跳過，避免整個歌單卡住 */
   recoverStalledPlayback(): boolean {
-    if (!this.running) return false;
     if (!this.nowPlaying.item) {
       this.musicStalledSince = 0;
       return false;
     }
-    if (this.nowPlaying.status === 'playing') {
+    if (this.nowPlaying.status === 'playing' || this.nowPlaying.status === 'paused') {
       this.musicStalledSince = 0;
       return false;
     }
     this.musicStalledSince = this.musicStalledSince || Date.now();
-    if (Date.now() - this.musicStalledSince < 25_000) return false;
+    if (this.musicWaitingSince && Date.now() - this.musicWaitingSince < 60000) return false;
+    if (Date.now() - this.musicStalledSince < 35000) return false;
     this.musicStalledSince = 0;
     const title = this.nowPlaying.item.title;
     if (!this.audioHostConnected) return false;
     songQueue.markFinished('failed', '播放逾時');
-    this.notify('播放失敗', `播放逾時，已自動跳過：${title}`);
-    this.nowPlaying = { ...this.nowPlaying, item: null, status: 'idle' };
+    const errorDetail = this.nowPlaying.errorDetail ?? '播放器逾時，未確認開始播放';
+    this.notify('播放失敗', `${errorDetail}，已跳過：${title}`);
+    this.nowPlaying = { ...this.nowPlaying, item: null, status: 'error', errorDetail };
     this.broadcastNowPlaying();
-    this.playNext();
+    this.playNext(false);
     return true;
   }
 
@@ -288,6 +303,9 @@ export class Runtime extends EventEmitter {
 
   private async handleEvent(event: LiveEvent): Promise<void> {
     const s = settings.get();
+    if (event.viewer && settings.isVip(event.viewer.uniqueId) && !event.viewer.isVip) {
+      event = { ...event, viewer: { ...event.viewer, isVip: true } };
+    }
     if (event.source === 'tiktok') traceTikTok('runtime.received', event.type);
     this.events.push(event);
     if (this.events.length > 200) this.events.splice(0, this.events.length - 200);
@@ -433,10 +451,10 @@ export class Runtime extends EventEmitter {
   }
 
   private handleMember(event: LiveEvent, s: AppSettings): void {
-    if (!s.tts.enabled || !s.tts.welcomeEnabled) return;
+    const isVip = Boolean(event.viewer?.isVip || settings.isVip(event.viewer?.uniqueId ?? ''));
+    if (!s.tts.enabled || !s.effects[isVip ? 'vip_member' : 'member'].voice) return;
     const nickname = sanitizeNickname(event.viewer?.nickname ?? '觀眾');
     const text = tts.prepareText(s.tts.welcomeTemplate, { nickname }, s.profanityWords);
-    const isVip = settings.isVip(event.viewer?.uniqueId ?? '');
     this.speak(text, 'welcome', {
       priority: isVip ? 70 : 30,
       viewerUniqueId: event.viewer?.uniqueId
@@ -450,7 +468,7 @@ export class Runtime extends EventEmitter {
     const giftName = sanitizeText(event.gift.name, 30);
     const count = event.gift.comboCount;
     this.notify('送禮', `${nickname} 送出 ${giftName} ×${count}`);
-    if (!s.tts.enabled || !s.tts.giftThanksEnabled) return;
+    if (!s.tts.enabled || !s.effects.gift.voice) return;
     if (event.gift.diamondCount * count < s.tts.minGiftDiamonds) return;
     const text = tts.prepareText(
       s.tts.giftTemplate,
@@ -522,19 +540,12 @@ export class Runtime extends EventEmitter {
 
   /* ---------------------------- 音樂控制 ---------------------------- */
 
-  playNext(): void {
+  playNext(allowDefault = true): void {
+    this.musicRequestId = '';
+    this.triedCandidates.clear();
     const s = settings.get();
-    let item: QueueItem | null = songQueue.takeNext();
-    // 本機音樂（使用者自己的授權音樂）不需要 YouTube，也不受 YouTube 開關影響
-    if (!item?.assetId && !s.youtube.enabled) {
-      if (item) songQueue.add(item, {
-        autoApprove: true, vipPriority: false, maxPerUser: 0, maxDurationSec: 0,
-        duplicateFilter: false, blacklistKeywords: [], cooldownSec: 0, profanityWords: [],
-        isVip: () => false, isBlacklisted: () => false
-      });
-      return;
-    }
-    if (!item && this.defaultPool.length > 0) {
+    let item: QueueItem | null = songQueue.takeNext(s.youtube.enabled);
+    if (!item && s.youtube.enabled && allowDefault && this.defaultPool.length > 0) {
       const song = this.defaultPool[this.poolCursor % this.defaultPool.length]!;
       this.poolCursor += 1;
       const added = songQueue.add(
@@ -556,7 +567,7 @@ export class Runtime extends EventEmitter {
     }
 
     if (!item) {
-      this.nowPlaying = { ...this.nowPlaying, item: null, status: 'idle', positionSec: 0, durationSec: 0 };
+      this.nowPlaying = { ...this.nowPlaying, item: null, status: this.nowPlaying.errorDetail ? 'error' : 'idle', positionSec: 0, durationSec: 0 };
       this.broadcastNowPlaying();
       return;
     }
@@ -570,17 +581,21 @@ export class Runtime extends EventEmitter {
     };
     this.broadcastNowPlaying();
     this.sendMusicToHost(item, 0);
-    this.notify('播放', `開始播放：${item.title}`);
+    this.notify('點歌', `正在載入：${item.title}`);
   }
 
   private sendMusicToHost(item: QueueItem, positionSec: number): void {
     const volume = settings.get().youtube.musicVolume;
+    const requestId = this.musicRequestId = randomUUID();
+    this.musicWaitingSince = 0;
+    this.musicStalledSince = Date.now();
+    this.triedCandidates.add(item.videoId);
     this.emitMessage({
       target: 'audio',
       type: 'music.play',
       data: item.assetId
-        ? { assetId: item.assetId, url: `/media/${encodeURIComponent(item.assetId)}`, title: item.title, volume }
-        : { videoId: item.videoId, title: item.title, startSec: positionSec, volume }
+        ? { assetId: item.assetId, url: `/media/${encodeURIComponent(item.assetId)}`, title: item.title, volume, requestId }
+        : { videoId: item.videoId, title: item.title, startSec: positionSec, volume, requestId }
     });
   }
 
@@ -604,7 +619,7 @@ export class Runtime extends EventEmitter {
 
   resumeMusic(): void {
     this.emitMessage({ target: 'audio', type: 'music.resume' });
-    this.nowPlaying = { ...this.nowPlaying, status: 'playing' };
+    if (this.nowPlaying.item) this.nowPlaying = { ...this.nowPlaying, status: 'loading' };
     this.broadcastNowPlaying();
   }
 
@@ -623,11 +638,15 @@ export class Runtime extends EventEmitter {
 
   /** 音訊主機回報的播放狀態 */
   onAudioHostMessage(type: string, data: unknown): void {
+    const playback = data as { requestId?: string; code?: number | string; message?: string } | undefined;
+    if (type.startsWith('music.') && (!this.musicRequestId || playback?.requestId !== this.musicRequestId)) return;
     switch (type) {
       case 'music.started': {
+        songQueue.confirmPlaying();
         this.lastMusicStartedAt = Date.now();
         this.lastYoutubeError = '';
-        this.nowPlaying = { ...this.nowPlaying, status: 'playing' };
+        this.musicWaitingSince = 0;
+        this.nowPlaying = { ...this.nowPlaying, status: 'playing', errorDetail: undefined };
         this.broadcastNowPlaying();
         break;
       }
@@ -648,12 +667,40 @@ export class Runtime extends EventEmitter {
         this.playNext();
         break;
       }
+      case 'music.paused':
+        this.nowPlaying = { ...this.nowPlaying, status: 'paused' };
+        this.broadcastNowPlaying();
+        break;
+      case 'music.waiting':
+        this.musicWaitingSince ||= Date.now();
+        this.nowPlaying = { ...this.nowPlaying, status: 'loading', errorDetail: sanitizeText(playback?.message, 140) };
+        this.broadcastNowPlaying();
+        break;
       case 'music.error': {
         this.lastYoutubeErrorAt = Date.now();
-        const detail = sanitizeText((data as { message?: string })?.message ?? '播放失敗', 120);
-        songQueue.markFinished('failed', detail);
-        this.notify('播放失敗', `這首歌無法播放（${detail}），已自動跳過`);
-        this.playNext();
+        const detail = sanitizeText(playback?.message ?? '播放失敗', 140);
+        this.lastYoutubeError = playback?.code ? `${playback.code}：${detail}` : detail;
+        const current = this.nowPlaying.item;
+        const currentSettings = settings.get();
+        const maxDuration = currentSettings.youtube.maxDurationSec;
+        const next = playback?.code === 101 || playback?.code === 150
+          ? current?.alternatives?.slice(0, 4).find((candidate) =>
+              /^[A-Za-z0-9_-]{11}$/.test(candidate.videoId) && !this.triedCandidates.has(candidate.videoId)
+              && (maxDuration <= 0 || candidate.durationSec <= maxDuration)
+              && !containsProfanity(`${candidate.title} ${candidate.channelTitle}`, [...currentSettings.youtube.blacklistKeywords, ...currentSettings.profanityWords]))
+          : undefined;
+        if (next && current) {
+          const item = songQueue.replaceCurrentVideo(next) ?? { ...current, ...next };
+          this.nowPlaying = { ...this.nowPlaying, item, status: 'loading', positionSec: 0, durationSec: item.durationSec, errorDetail: undefined };
+          this.notify('點歌', '這個版本禁止嵌入，正在嘗試另一個搜尋結果');
+          this.broadcastNowPlaying();
+          this.sendMusicToHost(item, 0);
+          break;
+        }
+        songQueue.markFinished('failed', this.lastYoutubeError);
+        this.notify('播放失敗', `${this.lastYoutubeError}，已跳過這首歌`);
+        this.nowPlaying = { ...this.nowPlaying, item: null, status: 'error', errorDetail: this.lastYoutubeError };
+        this.playNext(false);
         break;
       }
       case 'voice.started':
@@ -679,10 +726,10 @@ export class Runtime extends EventEmitter {
         }
         break;
       case 'effect.started':
-        audioRouter.duck('effect');
+        audioRouter.duck(`effect:${(data as { id?: string })?.id ?? 'legacy'}`);
         break;
       case 'effect.ended':
-        audioRouter.unduck('effect');
+        audioRouter.unduck(`effect:${(data as { id?: string })?.id ?? 'legacy'}`);
         break;
       case 'animation.ended':
         animations.finish(String((data as { id?: string })?.id ?? ''), 'ended');
@@ -876,13 +923,23 @@ export class Runtime extends EventEmitter {
     this.speak(text || '你好，我是直播助手，語音朗讀測試成功', 'test', { priority: 90 });
   }
 
-  testAnimation(trigger: string, viewer?: { uniqueId: string; nickname: string }): void {
-    const rule = animations.makeTestRule(trigger as never);
-    const dispatch = animations.triggerRule(rule, viewer);
-    if (dispatch) {
-      this.emitMessage({ target: 'overlay', type: 'animation', data: dispatch.animation });
-      this.emitMessage({ target: 'ui', type: 'animation.preview', data: dispatch.animation });
-    }
+  testAnimation(trigger: string, viewer?: { uniqueId: string; nickname: string }, ruleId?: string): string | undefined {
+    const configured = settings.get().animations.find((rule) => ruleId ? rule.id === ruleId : rule.trigger === trigger && rule.enabled);
+    const rule = configured ?? animations.makeTestRule(trigger as never);
+    return animations.triggerRule(rule, viewer)?.animation.id;
+  }
+
+  testEffect(group: EffectGroup, ruleId?: string): boolean {
+    const profile = settings.get().effects[group];
+    if (!profile?.sound) return false;
+    const rule = settings.get().animations.find((candidate) => candidate.id === ruleId && candidate.trigger === group);
+    const sound = animations.resolveSound(rule ?? { trigger: group });
+    if (!sound) return false;
+    this.emitMessage({ target: 'audio', type: 'effect.play', data: {
+      id: `effect-preview-${group}`, group, test: true, url: `/media/${encodeURIComponent(sound.id)}`,
+      volume: profile.volume, maxSeconds: profile.maxSeconds
+    } });
+    return true;
   }
 
   simulateEvent(event: LiveEvent): void {

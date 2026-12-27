@@ -28,6 +28,7 @@ let reconnectDelay = 1000;
 interface AnimationPayload {
   id: string;
   ruleName: string;
+  test?: boolean;
   assetKind: string;
   builtin: string | null;
   url: string | null;
@@ -94,6 +95,16 @@ function handle(type: string | undefined, data: unknown): void {
     case 'animation':
       if (kind === 'entry' || kind === 'gift') playAnimation(data as AnimationPayload);
       break;
+    case 'animation.remove':
+      removeAnimation((data as { id: string }).id);
+      break;
+    case 'animation.clear': {
+      const clear = data as { ids: string[]; testOnly: boolean };
+      for (const [id, layer] of animationLayers) {
+        if (!clear.testOnly || layer.dataset.test === 'true' || clear.ids.includes(id)) removeAnimation(id);
+      }
+      break;
+    }
     case 'nowplaying':
       state.nowPlaying = data as NowPlaying;
       if (kind === 'nowplaying') renderNowPlaying();
@@ -179,6 +190,19 @@ function applySettings(): void {
 /* ------------------------------ 動畫播放 ------------------------------ */
 
 const animationTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const animationLayers = new Map<string, HTMLElement>();
+const seenAnimations = new Set<string>();
+
+function removeAnimation(id: string): void {
+  clearTimeout(animationTimers.get(id));
+  animationTimers.delete(id);
+  const layer = animationLayers.get(id);
+  if (!layer) return;
+  layer.querySelector('video')?.pause();
+  layer.remove();
+  animationLayers.delete(id);
+  reportStage(id, 'cleaned', { removed: true });
+}
 
 /**
  * 動畫生命週期回報（供「圖層實際渲染」驗證使用）
@@ -200,10 +224,17 @@ function reportStage(id: string, stage: string, extra?: Record<string, unknown>)
 }
 
 function playAnimation(animation: AnimationPayload): void {
+  if (seenAnimations.has(animation.id) || animationLayers.has(animation.id)) return;
+  seenAnimations.add(animation.id);
+  if (seenAnimations.size > 1000) {
+    const oldest = seenAnimations.values().next().value;
+    if (oldest) seenAnimations.delete(oldest);
+  }
   reportStage(animation.id, 'received', { assetKind: animation.assetKind, builtin: animation.builtin ?? null });
   const layer = document.createElement('div');
   layer.className = `anim-layer pos-${animation.position}`;
   layer.dataset.animId = animation.id;
+  layer.dataset.test = String(Boolean(animation.test));
   layer.style.setProperty('--anim-scale', String(animation.scale / 100));
 
   const media = document.createElement('div');
@@ -234,6 +265,7 @@ function playAnimation(animation: AnimationPayload): void {
   caption.textContent = animation.text;
   layer.append(media, caption);
   stage.appendChild(layer);
+  animationLayers.set(animation.id, layer);
 
   requestAnimationFrame(() => layer.classList.add('anim-in'));
 
@@ -243,7 +275,7 @@ function playAnimation(animation: AnimationPayload): void {
   const imgEl = media.querySelector('img');
   let started = false;
   const markStarted = (how: string): void => {
-    if (started) return;
+    if (started || !layer.isConnected) return;
     started = true;
     reportStage(animation.id, 'started', { how });
   };
@@ -267,11 +299,8 @@ function playAnimation(animation: AnimationPayload): void {
       layer.classList.add('anim-out');
       reportStage(animation.id, 'ended', { durationSec: animation.durationSec });
       send('animation.ended', { id: animation.id });
-      setTimeout(() => {
-        layer.remove();
-        reportStage(animation.id, 'cleaned', { removed: true });
-      }, 400);
-    }, Math.max(600, animation.durationSec * 1000))
+      removeAnimation(animation.id);
+    }, Math.max(100, animation.durationSec * 1000))
   );
 }
 
