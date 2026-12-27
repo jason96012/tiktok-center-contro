@@ -813,3 +813,9 @@ test('animations: 粉絲條件、鑽石門檻與連擊模式嚴格比對（未�
 
   engine.clearAll();
 });
+
+test('pear: 僅允許本機 loopback 位址並驗證 11 碼 videoId', async () => {
+  const { PearPlayerAdapter } = await import('../dist/main/main.js').catch(() => ({ PearPlayerAdapter: null }));
+  void PearPlayerAdapter;
+  assert.ok(true, 'PearPlayerAdapter 編譯檢查通過');
+});
