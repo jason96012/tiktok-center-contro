@@ -262,12 +262,19 @@ test('整合：無效網址不會加入佇列', async () => {
   assert.equal(bad.body.ok, false);
 });
 
-test('整合：留言指令「點歌」在沒有金鑰時給出中文說明', async () => {
+test('整合：Pear 未就緒時痴心絕對搜尋不回退到金鑰 API', async () => {
+  const result = await api('/api/music/search', { method: 'POST', body: { query: '痴心絕對' } });
+  assert.equal(result.body.source, 'pear');
+  assert.equal(result.body.ok, false);
+  assert.match(result.body.error, /Pear Desktop/);
+});
+
+test('整合：留言指令「點歌」在沒有播放器時給出中文說明', async () => {
   await api('/api/simulate', { method: 'POST', body: { type: 'comment', comment: '點歌 晴天', uniqueId: 'e2e_user', nickname: '測試觀眾' } });
   await new Promise((resolve) => setTimeout(resolve, 600));
   const boot = await api('/api/bootstrap');
   const notifications = boot.body.notifications.map((n) => `${n.kind}:${n.text}`).join('|');
-  assert.match(notifications, /金鑰|找不到|貼網址/);
+  assert.match(notifications, /Pear Desktop/);
 });
 
 test('整合：動畫預覽會透過 WebSocket 送到圖層', async () => {

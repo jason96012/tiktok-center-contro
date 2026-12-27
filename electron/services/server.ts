@@ -552,7 +552,7 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
           json(200, { ok: true, state: updater.getState() });
           return;
         case '/api/pear/status':
-          json(200, { ok: true, status: pearManager.status(), download: pearManager.getDownloadState() });
+          json(200, { ok: true, status: pearManager.status(), download: pearManager.getDownloadState(), busy: pearManager.busy });
           return;
         case '/api/bootstrap':
           json(200, {
@@ -700,24 +700,23 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
           return;
         }
         case '/api/pear/repair': {
-          const result = await pearManager.repair();
-          broadcast('ui', 'status', runtime.status());
-          json(200, result);
+          const accepted = pearManager.repair((body as { force?: boolean })?.force === true);
+          json(202, { ok: true, accepted, busy: pearManager.busy });
+          return;
+        }
+        case '/api/pear/cancel': {
+          pearManager.cancelDownload();
+          json(200, { ok: true });
           return;
         }
         case '/api/music/search': {
-          const query = typeof (body as { query?: unknown }).query === 'string' ? (body as { query: string }).query.trim() : '';
+          const query = sanitizeText((body as { query?: unknown })?.query, 200);
           if (!query) {
             json(400, { ok: false, error: '搜尋關鍵字不得為空' });
             return;
           }
-          if (pearManager.status().connected) {
-            const songs = await pearManager.adapter.searchSongs(query);
-            json(200, { ok: true, source: 'pear', songs });
-            return;
-          }
-          const ytRes = await youtube.search(query, settings.get().youtube.searchCacheTtlHours);
-          json(200, { ok: ytRes.ok, source: 'youtube', songs: ytRes.ok ? ytRes.songs : [], errorCode: ytRes.ok ? undefined : ytRes.errorCode });
+          const result = await pearManager.searchSongs(query);
+          json(200, { ...result, source: 'pear' });
           return;
         }
         case '/api/assistant/start': {
@@ -798,14 +797,10 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
               const song = await youtube.lookupVideo(parsed.videoId);
               if (song) songs = [song];
             } else if (!videoUrl && parsed.kind !== 'playlist' && !/^https?:\/\//i.test(input.trim())) {
-              const preferences = settings.get().youtube;
-              if (pearManager.status().connected) songs = await pearManager.adapter.searchSongs(input);
-              if (!songs.length && preferences.searchSource === 'auto') {
-                const result = await youtube.search(input, preferences.searchCacheTtlHours);
-                songs = result.songs;
-              }
+              const result = await pearManager.searchSongs(input);
+              songs = result.songs;
               if (!songs.length) {
-                json(200, { ok: false, manualSearch: true, message: '自動搜尋無法選歌。請到 YouTube 搜尋，再貼上影片網址或 ID。' });
+                json(200, { ok: false, manualSearch: true, message: result.error ?? 'Pear 找不到符合的歌曲。你也可以貼上影片網址或 ID。' });
                 return;
               }
             }

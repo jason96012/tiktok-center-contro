@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { parseYouTubeUrl } from '../../shared/sanitize.js';
 import { useStore } from '../lib/store.js';
 import { apiGet, apiPost, uploadAsset } from '../lib/api.js';
@@ -29,29 +29,45 @@ export default function PlayerPage(): JSX.Element {
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState('');
   const [searchResults, setSearchResults] = useState<Array<{ videoId: string; title: string; channelTitle?: string; durationSec?: number; thumbnailUrl?: string }>>([]);
-  const [pearInfo, setPearInfo] = useState<{ available: boolean; running: boolean; connected: boolean; lastError?: string } | null>(null);
+  const [pear, setPear] = useState<{
+    status: { available: boolean; running: boolean; connected: boolean; lastError?: string };
+    download: { phase: string; percent: number; bytesPerSecond?: number; etaSeconds?: number; error?: string };
+    busy: boolean;
+  } | null>(null);
+  const [pearError, setPearError] = useState('');
   const [repairing, setRepairing] = useState(false);
-
-  const refreshPear = async (): Promise<void> => {
+  const refreshPear = async () => {
     try {
-      const data = await apiGet<{ status?: NonNullable<typeof pearInfo> }>('/api/pear/status');
-      if (data.status) setPearInfo(data.status);
-    } catch {
-      // ignore
+      setPear(await apiGet<NonNullable<typeof pear>>('/api/pear/status'));
+      setPearError('');
+    } catch (error) {
+      setPearError(String(error));
     }
   };
 
-  const repairPear = async (): Promise<void> => {
+  useEffect(() => {
+    void refreshPear();
+    const timer = window.setInterval(() => void refreshPear(), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const commandPear = async (command: 'repair' | 'cancel', force = false) => {
     setRepairing(true);
     try {
-      const res = await apiPost<{ ok: boolean; status?: { available: boolean; running: boolean; connected: boolean; lastError?: string }; message?: string }>('/api/pear/repair', {});
-      if (res.status) setPearInfo(res.status);
-      toast({ kind: res.ok ? 'ok' : 'warn', title: res.ok ? '播放器已修復' : '修復未完成', detail: res.message });
-    } catch (err) {
-      toast({ kind: 'error', title: '修復失敗', detail: err instanceof Error ? err.message : String(err) });
+      await apiPost('/api/pear/' + command, { force });
+      await refreshPear();
+    } catch (error) {
+      toast({ kind: 'error', title: '無法操作播放器', detail: String(error) });
     } finally {
       setRepairing(false);
     }
+  };
+
+  const phase = pear?.download.phase ?? 'idle';
+  const phaseLabels: Record<string, string> = {
+    checking: '檢查安裝快取', downloading: '下載 Pear Desktop', verifying: '驗證下載檔',
+    extracting: '解壓縮並驗證檔案', connecting: '等待 Pear 本機 API 連線',
+    cancelled: '初始化已取消', error: '初始化失敗'
   };
 
   const runSearch = async (): Promise<void> => {
@@ -97,23 +113,37 @@ export default function PlayerPage(): JSX.Element {
           <div className="space-y-0.5">
             <div>
               狀態：
-              <strong className={pearInfo?.connected ? 'text-emerald-400' : 'text-amber-300'}>
-                {pearInfo ? (pearInfo.connected ? '正常運作' : pearInfo.running ? '啟動／連線中' : pearInfo.available ? '未連線' : '尚未下載') : '點選重新整理以檢查'}
+              <strong className={pear?.status.connected ? 'text-emerald-400' : 'text-amber-300'}>
+                {pear?.status.connected ? '已連線' : phaseLabels[phase] ??
+                  (pear?.status.available ? '尚未連線' : '尚未下載')}
               </strong>
             </div>
-            {pearInfo?.lastError && <div className="text-red-300">原因：{pearInfo.lastError}</div>}
+            {phase === 'downloading' && pear && (
+              <div aria-live="polite">
+                <progress className="w-full" max={100} value={pear.download.percent} aria-label="Pear 下載進度" />
+                <span>{pear.download.percent}% · {((pear.download.bytesPerSecond ?? 0) / 1024 / 1024).toFixed(2)} MB/s</span>
+                <span> · {pear.download.etaSeconds === undefined ? '正在估算剩餘時間' : `約剩 ${pear.download.etaSeconds} 秒`}</span>
+              </div>
+            )}
+            {(pearError || pear?.status.lastError || pear?.download.error) && (
+              <div role="status" className="text-red-300">{pearError || pear?.status.lastError || pear?.download.error}</div>
+            )}
           </div>
-          <div className="flex gap-2">
-            <Button size="sm" variant="ghost" onClick={() => void refreshPear()}>檢查狀態</Button>
-            <Button size="sm" disabled={repairing} onClick={() => void repairPear()}>
-              {repairing ? '修復中…' : '一鍵修復播放器'}
-            </Button>
+          <div className="flex flex-wrap gap-2">
+            {pear?.busy ? (
+              <Button size="sm" variant="ghost" disabled={repairing} onClick={() => void commandPear('cancel')}>取消初始化</Button>
+            ) : (
+              <>
+                <Button size="sm" disabled={repairing} onClick={() => void commandPear('repair')}>一鍵修復播放器</Button>
+                <Button size="sm" variant="ghost" disabled={repairing} onClick={() => void commandPear('repair', true)}>重新下載</Button>
+              </>
+            )}
           </div>
         </div>
       </Card>
       <Card
         title="關鍵字搜尋點歌（免 API Key）"
-        description="與 TikTok 觀眾共用同一套搜尋服務（優先 Pear Desktop）與唯一播放佇列"
+        description="與 TikTok 觀眾共用同一套搜尋服務（Pear Desktop）與唯一播放佇列"
       >
         <div className="flex flex-wrap gap-2">
           <input

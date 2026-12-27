@@ -526,23 +526,8 @@ export class Runtime extends EventEmitter {
     let replied = false;
     const handled = await handleCommentCommand({ ...event, comment: commandComment }, {
       searchSongs: async (query) => {
-        if (pearManager.status().connected) {
-          const songs = await pearManager.adapter.searchSongs(query);
-          if (songs.length) return songs;
-        }
-        if (s.youtube.searchSource === 'manual') return [];
-        const result = await youtube.search(query, s.youtube.searchCacheTtlHours);
-        if (!result.ok) {
-          if (result.errorCode === 'E_YT_NO_API_KEY') {
-            this.notify('點歌提示', '未設定 YouTube 金鑰。可在 YouTube 手動搜尋，再貼影片網址或 ID');
-          } else if (result.errorCode === 'E_YT_QUOTA_EXCEEDED') {
-            this.notify('點歌提示', '今日 YouTube 搜尋額度已用完，仍可貼網址點歌');
-          }
-          this.lastYoutubeError = result.errorCode ?? '';
-          this.lastYoutubeErrorAt = Date.now();
-          return [];
-        }
-        if (result.cached) logger.debug('youtube', `搜尋命中快取：${query}`);
+        const result = await pearManager.searchSongs(query);
+        if (!result.ok) this.notify('點歌提示', result.error ?? 'Pear 搜尋暫時無法使用');
         return result.songs;
       },
       lookupVideo: (videoId) => youtube.lookupVideo(videoId),

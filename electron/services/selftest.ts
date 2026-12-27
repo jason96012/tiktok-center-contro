@@ -155,10 +155,11 @@ async function checkPearSearch(): Promise<SelfTestCheck> {
   if (!status.connected) {
     return notTested('pear.search', '點歌', 'Pear Desktop 關鍵字搜尋', status.lastError ?? 'Pear 本機 API 尚未連線', '從音樂播放器頁面啟動或修復 Pear Desktop');
   }
-  const songs = await pearManager.adapter.searchSongs('Big Buck Bunny');
+  const result = await pearManager.searchSongs('痴心絕對');
+  const songs = result.songs.filter((song) => /[痴癡]心[絕绝][對对]/.test(song.title));
   return songs.length
     ? ok('pear.search', '點歌', 'Pear Desktop 關鍵字搜尋', `已透過本機 API 取得 ${songs.length} 筆搜尋結果`)
-    : fail('pear.search', '點歌', 'Pear Desktop 關鍵字搜尋', '本機 API 未回傳可加入佇列的搜尋結果', '確認播放器網路與 API 狀態');
+    : fail('pear.search', '點歌', 'Pear Desktop 關鍵字搜尋', result.error ?? '本機 API 未回傳「痴心絕對」的搜尋結果', '確認播放器網路與 API 狀態');
 }
 
 async function checkPearPlayback(): Promise<SelfTestCheck> {

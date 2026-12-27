@@ -60,9 +60,9 @@ export class PearPlayerAdapter {
     this.token = token;
   }
 
-  private async request<T = unknown>(method: string, route: string, body?: unknown): Promise<{ ok: boolean; status: number; data?: T; error?: string }> {
+  private async request<T = unknown>(method: string, route: string, body?: unknown, timeoutMs = this.timeoutMs): Promise<{ ok: boolean; status: number; data?: T; error?: string }> {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const headers: Record<string, string> = { 'content-type': 'application/json' };
       if (this.token) headers.authorization = `Bearer ${this.token}`;
@@ -118,24 +118,26 @@ export class PearPlayerAdapter {
   async search(query: string): Promise<{ ok: boolean; data?: unknown; error?: string }> {
     const clean = query.trim();
     if (!clean) return { ok: false, error: '搜尋關鍵字不得為空' };
-    const res = await this.request('POST', '/api/v1/search', { query: clean });
+    const res = await this.request('POST', '/api/v1/search', { query: clean }, 15_000);
     return { ok: res.ok, data: res.data, error: res.error };
   }
 
   async searchSongs(query: string): Promise<Song[]> {
     const result = await this.search(query);
-    if (!result.ok) return [];
+    if (!result.ok) throw new Error(result.error ?? 'Pear API 沒有回應');
     const songs = new Map<string, Song>();
-    const pending: unknown[] = [result.data];
+    const pending: unknown[] = [typeof result.data === 'string' ? JSON.parse(result.data) : result.data];
     while (pending.length && songs.size < 30) {
       const entry = pending.pop();
       if (!entry || typeof entry !== 'object') continue;
       const node = entry as Record<string, any>;
-      const row = node.musicResponsiveListItemRenderer ?? node.musicTwoRowItemRenderer;
+      const row = node.musicResponsiveListItemRenderer ?? node.musicTwoRowItemRenderer ?? node.musicCardShelfRenderer;
       if (row) {
         const runs = row.flexColumns?.[0]?.musicResponsiveListItemFlexColumnRenderer?.text?.runs ?? row.title?.runs;
         const details = row.flexColumns?.[1]?.musicResponsiveListItemFlexColumnRenderer?.text?.runs ?? row.subtitle?.runs;
         const id = row.playlistItemData?.videoId ?? row.navigationEndpoint?.watchEndpoint?.videoId
+          ?? row.onTap?.watchEndpoint?.videoId
+          ?? row.overlay?.musicItemThumbnailOverlayRenderer?.content?.musicPlayButtonRenderer?.playNavigationEndpoint?.watchEndpoint?.videoId
           ?? runs?.find((run: any) => run.navigationEndpoint?.watchEndpoint)?.navigationEndpoint?.watchEndpoint?.videoId;
         const title = runs?.map((run: any) => run.text ?? '').join('');
         if (typeof id === 'string' && /^[\w-]{11}$/.test(id) && title && !songs.has(id)) {

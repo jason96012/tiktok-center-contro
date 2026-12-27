@@ -1,6 +1,7 @@
+import { pearManager } from './services/pear-manager.js';
 import { parse as parseYaml } from 'yaml';
 import { updater } from './services/updater.js';
-import { app, BrowserWindow, Tray, Menu, nativeImage, dialog, shell, safeStorage, ipcMain, screen } from 'electron';
+import { app, BrowserWindow, Tray, Menu, nativeImage, dialog, shell, safeStorage, net, ipcMain, screen } from 'electron';
 import type { IpcMainInvokeEvent } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -279,6 +280,7 @@ async function start(): Promise<void> {
   }
   updater.start();
 
+  pearManager.downloadFetch = (input, init) => net.fetch(input, init);
   const result = await boot({
     webRoot: resolveWebRoot(path.join(__dirname)),
     port: 17777,

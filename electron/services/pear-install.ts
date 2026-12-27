@@ -12,19 +12,20 @@ export const PEAR_EXECUTABLE = 'YouTube Music.exe';
 
 const run = promisify(execFile);
 
-export async function hashFile(file: string): Promise<string> {
+export async function hashFile(file: string, signal?: AbortSignal): Promise<string> {
   const hash = createHash('sha256');
-  for await (const chunk of createReadStream(file)) hash.update(chunk);
+  for await (const chunk of createReadStream(file, { signal })) hash.update(chunk);
   return hash.digest('hex');
 }
 
-export async function installInventory(root: string, relative = ''): Promise<Record<string, string>> {
+export async function installInventory(root: string, relative = '', signal?: AbortSignal): Promise<Record<string, string>> {
   const files: Record<string, string> = Object.create(null);
   const entries = await fs.readdir(path.join(root, relative), { withFileTypes: true });
   for (const entry of entries) {
+    signal?.throwIfAborted();
     const name = path.join(relative, entry.name);
-    if (entry.isDirectory()) Object.assign(files, await installInventory(root, name));
-    else if (entry.isFile()) files[name] = await hashFile(path.join(root, name));
+    if (entry.isDirectory()) Object.assign(files, await installInventory(root, name, signal));
+    else if (entry.isFile()) files[name] = await hashFile(path.join(root, name), signal);
     else throw new Error('Pear 安裝內含連結或非一般檔案');
   }
   return files;
@@ -33,7 +34,8 @@ export async function installInventory(root: string, relative = ''): Promise<Rec
 export async function extractPearArchive(archive: string, destination: string, signal: AbortSignal): Promise<void> {
   const packaged = path.join(process.resourcesPath ?? '', 'pear-tools', '7za.exe');
   const development = path.join(process.cwd(), 'node_modules', '7zip-bin', 'win', 'x64', '7za.exe');
-  const binary = await fs.access(packaged).then(() => packaged, () => development);
+  const binary = process.resourcesPath ? packaged : development;
+  await fs.access(binary).catch(() => { throw new Error(`缺少 Pear 解壓工具：${binary}`); });
   const options = { signal, windowsHide: true, timeout: 120_000, maxBuffer: 4 * 1024 * 1024 };
   const { stdout } = await run(binary, ['l', '-slt', '-ba', '--', archive], options);
   const entries = stdout.split(/\r?\n/);

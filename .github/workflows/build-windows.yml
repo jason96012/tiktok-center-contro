@@ -75,3 +75,7 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 30
+
+      - name: Windows 全新設定檔 Pear 自動安裝與實際搜尋
+        timeout-minutes: 10
+        run: node tools/verify-pear-windows.mjs

@@ -13,12 +13,14 @@ export const PEAR_DOWNLOAD_URL =
   'https://github.com/pear-devs/pear-desktop/releases/download/v3.12.1/youtube-music-3.12.1-x64.nsis.7z';
 
 export interface PearDownloadState {
-  phase: 'idle' | 'downloading' | 'verifying' | 'extracting' | 'ready' | 'error';
+  phase: 'idle' | 'checking' | 'downloading' | 'verifying' | 'extracting' | 'connecting' | 'ready' | 'cancelled' | 'error';
   percent: number;
   bytesReceived: number;
   totalBytes: number;
   version: string;
   error?: string;
+  bytesPerSecond?: number;
+  etaSeconds?: number;
 }
 
 export function pearCacheDir(): string {
@@ -102,12 +104,14 @@ const HEALTH_INTERVAL_MS = 10_000;
 
 export class PearProcessManager {
   readonly adapter: PearPlayerAdapter;
+  downloadFetch: (url: string, init: RequestInit) => Promise<Response> = (url, init) => fetch(url, init);
   private child: ChildProcess | null = null;
   private healthTimer: NodeJS.Timeout | null = null;
   private restarts = 0;
   private connected = false;
   private lastError?: string;
   private stopping = false;
+  private cancelGeneration = 0;
   private downloadAbort: AbortController | null = null;
   private downloadState: PearDownloadState = {
     phase: 'idle',
@@ -122,21 +126,50 @@ export class PearProcessManager {
   }
 
   cancelDownload(): void {
-    this.downloadAbort?.abort();
-    this.downloadAbort = null;
-    if (this.downloadState.phase === 'downloading') {
-      this.downloadState = { ...this.downloadState, phase: 'idle', error: '已取消下載' };
+    this.cancelGeneration++;
+    this.abortWork();
+  }
+
+  private abortWork(): void {
+    this.downloadAbort?.abort(new Error('已取消 Pear 初始化'));
+    if (this.startup || this.repairJob) {
+      this.stopping = true;
+    }
+  }
+
+  private fail(message: string): false {
+    this.lastError = message;
+    this.downloadState = { ...this.downloadState, phase: this.stopping ? 'cancelled' : 'error', error: message };
+    logger.warn('pear', message);
+    return false;
+  }
+
+  get busy(): boolean {
+    return Boolean(this.startup || this.installation || this.repairJob);
+  }
+
+  async searchSongs(query: string) {
+    if (!this.connected) {
+      const progress = this.getDownloadState();
+      return { ok: false, error: progress.error ?? (this.busy
+        ? `Pear Desktop 正在初始化（${progress.percent}%），請稍後搜尋`
+        : 'Pear Desktop 尚未連線，請到音樂播放器頁面啟動或修復。'), songs: [] };
+    }
+    try {
+      return { ok: true, songs: await this.adapter.searchSongs(query) };
+    } catch (error) {
+      return { ok: false, error: `Pear 搜尋失敗：${error instanceof Error ? error.message : String(error)}`, songs: [] };
     }
   }
 
   private installation?: Promise<{ ok: boolean; skipped?: boolean; sha256?: string; error?: string }>;
   private verifiedExecutable: string | null = null;
 
-  ensureInstalled(): Promise<{ ok: boolean; skipped?: boolean; sha256?: string; error?: string }> {
-    return this.installation ??= this.install().finally(() => { this.installation = undefined; });
+  ensureInstalled(force = false): Promise<{ ok: boolean; skipped?: boolean; sha256?: string; error?: string }> {
+    return this.installation ??= this.install(force).finally(() => { this.installation = undefined; });
   }
 
-  private async install(): Promise<{ ok: boolean; skipped?: boolean; sha256?: string; error?: string }> {
+  private async install(force: boolean): Promise<{ ok: boolean; skipped?: boolean; sha256?: string; error?: string }> {
     if (process.platform !== 'win32' || process.arch !== 'x64') {
       return { ok: false, error: '自動安裝 Pear Desktop 需要 Windows x64' };
     }
@@ -148,10 +181,17 @@ export class PearProcessManager {
     this.downloadAbort = controller;
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(600_000)]);
     let staging: string | undefined;
+    let idleTimer: ReturnType<typeof setTimeout> | undefined;
+    const resetIdleTimer = () => {
+      clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => controller.abort(new Error('Pear 下載連續 30 秒沒有收到資料，請檢查網路後重試')), 30_000);
+    };
+    this.downloadState = { phase: 'checking', percent: 0, bytesReceived: 0, totalBytes: PEAR_ARCHIVE_BYTES, version: PEAR_PINNED_VERSION };
     try {
       try {
+        if (force) throw new Error('重新下載');
         const metadata = JSON.parse(await fsp.readFile(path.join(target, 'meta.json'), 'utf8'));
-        const actual = await installInventory(path.join(target, 'app'));
+        const actual = await installInventory(path.join(target, 'app'), '', signal);
         if (metadata.sha256 === PEAR_ARCHIVE_SHA256 && actual[PEAR_EXECUTABLE] &&
           Object.keys(actual).length === Object.keys(metadata.files).length &&
           Object.entries(actual).every(([file, hash]) => metadata.files[file] === hash)) {
@@ -162,27 +202,39 @@ export class PearProcessManager {
       } catch {
         // Missing or damaged cache is rebuilt in a separate directory.
       }
+      signal.throwIfAborted();
       await fsp.mkdir(root, { recursive: true });
       staging = await fsp.mkdtemp(path.join(root, 'install-'));
       const archive = path.join(staging, 'player.7z');
       this.downloadState = { phase: 'downloading', percent: 0, bytesReceived: 0, totalBytes: PEAR_ARCHIVE_BYTES, version: PEAR_PINNED_VERSION };
-      const res = await fetch(PEAR_DOWNLOAD_URL, { signal });
+      logger.info('pear', `開始下載 Pear Desktop ${PEAR_PINNED_VERSION}（${PEAR_ARCHIVE_BYTES} bytes）`);
+      resetIdleTimer();
+      const startedAt = Date.now();
+      const res = await this.downloadFetch(PEAR_DOWNLOAD_URL, { signal });
       if (!res.ok || !res.body) throw new Error(`下載失敗（HTTP ${res.status}）`);
       const hash = crypto.createHash('sha256');
       let size = 0;
       const output = await fsp.open(archive, 'wx');
       try {
-        for await (const data of res.body as unknown as AsyncIterable<Uint8Array>) {
+        const reader = res.body.getReader();
+        while (true) {
+          const { done, value: data } = await reader.read();
+          if (done) break;
+          resetIdleTimer();
           size += data.length;
           if (size > PEAR_ARCHIVE_BYTES) throw new Error('Pear 安裝檔大小超出預期');
           hash.update(data);
           await output.writeFile(data);
           this.downloadState.bytesReceived = size;
+          const speed = Math.round(size * 1000 / Math.max(1000, Date.now() - startedAt));
+          this.downloadState.bytesPerSecond = speed;
+          this.downloadState.etaSeconds = speed > 0 ? Math.ceil((PEAR_ARCHIVE_BYTES - size) / speed) : undefined;
           this.downloadState.percent = Math.min(99, Math.floor(size * 100 / PEAR_ARCHIVE_BYTES));
         }
       } finally {
         await output.close();
       }
+      clearTimeout(idleTimer);
       this.downloadState.phase = 'verifying';
       if (size !== PEAR_ARCHIVE_BYTES || hash.digest('hex') !== PEAR_ARCHIVE_SHA256) {
         throw new Error('Pear 安裝檔大小或 SHA256 驗證失敗');
@@ -191,7 +243,7 @@ export class PearProcessManager {
       this.downloadState.phase = 'extracting';
       const destination = path.join(staging, 'app');
       await extractPearArchive(archive, destination, signal);
-      const files = await installInventory(destination);
+      const files = await installInventory(destination, '', signal);
       if (!files[PEAR_EXECUTABLE] || !files[path.join('resources', 'app.asar')]) {
         throw new Error('Pear Desktop 安裝檔案不完整');
       }
@@ -204,11 +256,13 @@ export class PearProcessManager {
       this.downloadState = { ...this.downloadState, phase: 'ready', percent: 100 };
       return { ok: true, sha256: PEAR_ARCHIVE_SHA256 };
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      this.downloadState = { ...this.downloadState, phase: controller.signal.aborted ? 'idle' : 'error', error: msg };
+      const cause = signal.aborted ? signal.reason : err;
+      const msg = cause instanceof Error ? cause.message : String(cause);
+      this.downloadState = { ...this.downloadState, phase: this.stopping ? 'cancelled' : 'error', error: msg };
       logger.warn('pear', `自動安裝 Pear Desktop 失敗：${msg}`);
       return { ok: false, error: msg };
     } finally {
+      clearTimeout(idleTimer);
       this.downloadAbort = null;
       if (staging) await fsp.rm(staging, { recursive: true, force: true }).catch(() => {});
     }
@@ -242,32 +296,31 @@ export class PearProcessManager {
   private startup?: Promise<boolean>;
 
   start(videoId?: string): Promise<boolean> {
+    if (this.startup) return this.startup;
     this.stopping = false;
-    return this.startup ??= this.launch(videoId).finally(() => { this.startup = undefined; });
+    this.lastError = undefined;
+    return this.startup = this.launch(videoId).catch((error) => this.fail(String(error)))
+      .finally(() => { this.startup = undefined; });
   }
 
   private async launch(videoId?: string): Promise<boolean> {
-    if (!process.env.TLA_PEAR_EXE && (process.platform !== 'win32' || !process.versions.electron)) return false;
-    const credential = ensurePearApiServerConfig(videoId);
-    if (!credential) {
-      this.lastError = '無法建立 Pear Desktop API 授權';
-      return false;
-    }
-    this.adapter.setToken(credential);
-    const state = await this.adapter.getState();
-    if (this.stopping) return false;
-    if (state.connected) {
-      this.connected = true;
-      this.startHealthCheck();
-      return true;
-    }
-    if (this.child && this.child.exitCode === null) return false;
+    if (!process.env.TLA_PEAR_EXE && !process.versions.electron) return false;
     if (!this.resolveExecutable()) {
       const result = await this.ensureInstalled();
-      if (!result.ok) this.lastError = result.error;
+      if (!result.ok) return this.fail(result.error ?? 'Pear 安裝失敗');
     }
+    if (this.stopping) return this.fail('已取消 Pear 初始化');
     const exe = this.resolveExecutable();
-    if (!exe || this.stopping) return false;
+    if (!exe) return this.fail('找不到 Pear Desktop 執行檔');
+    this.downloadState = { ...this.downloadState, phase: 'connecting', error: undefined };
+    if (this.child && this.connected) {
+      this.downloadState.phase = 'ready';
+      return true;
+    }
+    const credential = ensurePearApiServerConfig(videoId);
+    if (!credential) return this.fail('無法建立 Pear Desktop API 授權，請檢查設定目錄');
+    this.adapter.setToken(credential);
+    if (this.child) return this.fail(this.lastError ?? 'Pear 程序仍在執行，請使用一鍵修復');
     try {
       const child = spawn(exe, [`--user-data-dir=${pearProfileDir()}`], {
         stdio: 'ignore', windowsHide: true
@@ -289,23 +342,26 @@ export class PearProcessManager {
           setTimeout(() => { if (!this.stopping) void this.start(); }, 2000);
         }
       });
-      for (let attempt = 0; attempt < 30 && !this.stopping && this.child === child; attempt++) {
+      const deadline = Date.now() + 45_000;
+      let connectionError: string | undefined;
+      while (Date.now() < deadline && !this.stopping && this.child === child) {
         const state = await this.adapter.getState();
         if (state.connected && !this.stopping && this.child === child) {
           this.connected = true;
+          this.downloadState.phase = 'ready';
           this.lastError = undefined;
           this.startHealthCheck();
           return true;
         }
+        connectionError = state.error;
         await new Promise((resolve) => setTimeout(resolve, 1000));
       }
-      this.lastError ??= 'Pear Desktop 未在期限內完成 API 連線';
-      this.startHealthCheck();
-      return false;
+      if (this.stopping && this.child === child) this.stop();
+      if (!this.stopping && this.child === child) this.startHealthCheck();
+      return this.fail(this.stopping ? '已取消 Pear 初始化' : this.lastError ??
+        `Pear Desktop API 連線未完成：${connectionError ?? '播放器已結束'}`);
     } catch (err) {
-      this.lastError = err instanceof Error ? err.message : String(err);
-      logger.error('pear', `無法啟動 Pear Desktop：${this.lastError}`);
-      return false;
+      return this.fail(`無法啟動 Pear Desktop：${String(err)}`);
     }
   }
 
@@ -349,7 +405,10 @@ export class PearProcessManager {
       void this.adapter.getState().then((s) => {
         if (this.stopping) return;
         this.connected = s.connected;
-        if (s.connected) this.lastError = undefined;
+        if (s.connected) {
+          this.lastError = undefined;
+          this.downloadState = { ...this.downloadState, phase: 'ready', error: undefined };
+        }
         if (!s.connected && s.error) this.lastError = s.error;
       });
     }, HEALTH_INTERVAL_MS);
@@ -357,7 +416,7 @@ export class PearProcessManager {
 
   stop(): void {
     this.stopping = true;
-    this.cancelDownload();
+    this.abortWork();
     if (this.healthTimer) {
       clearInterval(this.healthTimer);
       this.healthTimer = null;
@@ -369,26 +428,31 @@ export class PearProcessManager {
     this.connected = false;
   }
 
-  /** 一鍵修復 Pear Desktop：重建 API 設定、重設異常狀態並嘗試重新啟動 */
-  async repair(): Promise<{ ok: boolean; status: PearManagerStatus; message: string }> {
+  private repairJob?: Promise<boolean>;
+
+  repair(force = false): boolean {
+    if (this.busy) return false;
+    this.repairJob = this.runRepair(force, this.cancelGeneration).catch((error) => this.fail(String(error)))
+      .finally(() => { this.repairJob = undefined; });
+    return true;
+  }
+
+  private async runRepair(force: boolean, generation: number): Promise<boolean> {
     if (!await this.stopAndWait()) {
-      return { ok: false, status: this.status(), message: '等待舊播放器結束逾時，請稍後再試' };
+      this.stopping = false;
+      return this.fail('等待舊播放器結束逾時，請稍後再試');
     }
+    if (generation !== this.cancelGeneration) return this.fail('已取消 Pear 初始化');
+    this.stopping = false;
     this.restarts = 0;
     this.lastError = undefined;
     this.verifiedExecutable = null;
-    if (!this.resolveExecutable()) {
-      const dl = await this.ensureInstalled();
-      if (!dl.ok) {
-        return { ok: false, status: this.status(), message: `自動下載失敗：${dl.error ?? '未知錯誤'}` };
-      }
+    if (force) {
+      const result = await this.ensureInstalled(true);
+      if (!result.ok) return this.fail(result.error ?? '重新下載失敗');
+      if (this.stopping) return this.fail('已取消 Pear 初始化');
     }
-    const started = await this.start();
-    return {
-      ok: started,
-      status: this.status(),
-      message: started ? '已完成修復並重新啟動 Pear Desktop' : (this.lastError ?? '無法啟動 Pear Desktop')
-    };
+    return this.start();
   }
 }
 
