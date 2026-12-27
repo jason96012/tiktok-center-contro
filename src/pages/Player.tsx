@@ -29,6 +29,33 @@ export default function PlayerPage(): JSX.Element {
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState('');
   const [searchResults, setSearchResults] = useState<Array<{ videoId: string; title: string; channelTitle?: string; durationSec?: number; thumbnailUrl?: string }>>([]);
+  const [pearInfo, setPearInfo] = useState<{ available: boolean; running: boolean; connected: boolean; lastError?: string } | null>(null);
+  const [repairing, setRepairing] = useState(false);
+
+  const refreshPear = async (): Promise<void> => {
+    try {
+      const res = await fetch('/api/pear/status', { credentials: 'same-origin' });
+      if (res.ok) {
+        const data = (await res.json()) as { status?: { available: boolean; running: boolean; connected: boolean; lastError?: string } };
+        if (data.status) setPearInfo(data.status);
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  const repairPear = async (): Promise<void> => {
+    setRepairing(true);
+    try {
+      const res = await apiPost<{ ok: boolean; status?: { available: boolean; running: boolean; connected: boolean; lastError?: string }; message?: string }>('/api/pear/repair', {});
+      if (res.status) setPearInfo(res.status);
+      toast({ kind: res.ok ? 'ok' : 'warn', title: res.ok ? '播放器已修復' : '修復未完成', detail: res.message });
+    } catch (err) {
+      toast({ kind: 'error', title: '修復失敗', detail: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setRepairing(false);
+    }
+  };
 
   const runSearch = async (): Promise<void> => {
     const q = searchQuery.trim();
@@ -79,6 +106,28 @@ export default function PlayerPage(): JSX.Element {
 
   return (
     <div>
+      <Card
+        title="音樂播放器狀態（Pear Desktop）"
+        description="自動偵測、啟動與異常修復；不需手動操作第三方播放器"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="space-y-0.5">
+            <div>
+              狀態：
+              <strong className={pearInfo?.connected ? 'text-emerald-400' : 'text-amber-300'}>
+                {pearInfo ? (pearInfo.connected ? '正常運作' : pearInfo.running ? '啟動／連線中' : pearInfo.available ? '未連線' : '尚未下載') : '點選重新整理以檢查'}
+              </strong>
+            </div>
+            {pearInfo?.lastError && <div className="text-red-300">原因：{pearInfo.lastError}</div>}
+          </div>
+          <div className="flex gap-2">
+            <Button size="sm" variant="ghost" onClick={() => void refreshPear()}>檢查狀態</Button>
+            <Button size="sm" disabled={repairing} onClick={() => void repairPear()}>
+              {repairing ? '修復中…' : '一鍵修復播放器'}
+            </Button>
+          </div>
+        </div>
+      </Card>
       <Card
         title="關鍵字搜尋點歌（免 API Key）"
         description="與 TikTok 觀眾共用同一套搜尋服務（優先 Pear Desktop）與唯一播放佇列"
