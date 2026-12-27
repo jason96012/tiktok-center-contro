@@ -835,7 +835,7 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
         case '/api/effect/preview': {
           const { group, ruleId } = body as { group: EffectGroup; ruleId?: string };
           const ok = ['member','vip_member','gift'].includes(group) && runtime.testEffect(group, ruleId);
-          json(200, { ok, message: ok ? '已送出試聽' : '該音效已停用或找不到素材' });
+          json(200, { ok, message: ok ? '已送出試聽' : !runtime.isAudioHostConnected() ? '音訊主機未連線' : '該音效已停用或找不到素材' });
           return;
         }
         case '/api/animation/rules': {

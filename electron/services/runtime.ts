@@ -931,7 +931,7 @@ export class Runtime extends EventEmitter {
 
   testEffect(group: EffectGroup, ruleId?: string): boolean {
     const profile = settings.get().effects[group];
-    if (!profile?.sound) return false;
+    if (!this.audioHostConnected || !profile?.sound) return false;
     const rule = settings.get().animations.find((candidate) => candidate.id === ruleId && candidate.trigger === group);
     const sound = animations.resolveSound(rule ?? { trigger: group });
     if (!sound) return false;

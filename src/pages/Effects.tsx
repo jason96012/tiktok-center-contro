@@ -153,7 +153,7 @@ export default function EffectsPage(): JSX.Element {
               type="file"
               multiple
               className="hidden"
-              accept=".mp4,.webm,.gif,.png,.jpg,.jpeg,.mp3,.wav,.m4a,.json"
+              accept=".mp4,.webm,.gif,.png,.jpg,.jpeg,.mp3,.wav,.ogg,.m4a,.json"
               onChange={(e) => {
                 if (e.target.files?.length) void upload(e.target.files);
               }}
