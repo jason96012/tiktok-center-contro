@@ -448,14 +448,21 @@ test('commands: 指令留言不會被朗讀', () => {
 
 test('store: 原子寫入與備份還原（模擬檔案損壞）', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tla-store-'));
-  const file = path.join(dir, 'settings.json');
-  kit.writeJsonAtomic(file, { version: 1, value: 'good' });
-  // 再寫一次會產生備份
-  kit.writeJsonAtomic(file, { version: 1, value: 'second' });
-  fs.writeFileSync(file, '{ 壞掉的 JSON');
-  const result = kit.readJson(file, () => ({ version: 0, value: 'default' }), (v) => typeof v === 'object' && v !== null);
-  assert.equal(result.recovered, true);
-  assert.ok(['good', 'second'].includes(result.value.value), '應從備份還原');
+  const previous = kit.paths.dataRoot();
+  kit.paths.setDataRoot(dir);
+  try {
+    const file = path.join(dir, 'settings.json');
+    kit.writeJsonAtomic(file, { version: 1, value: 'good' });
+    // 再寫一次會產生備份
+    kit.writeJsonAtomic(file, { version: 1, value: 'second' });
+    fs.writeFileSync(file, '{ 壞掉的 JSON');
+    const result = kit.readJson(file, () => ({ version: 0, value: 'default' }), (v) => typeof v === 'object' && v !== null);
+    assert.equal(result.recovered, true);
+    assert.ok(['good', 'second'].includes(result.value.value), '應從備份還原');
+  } finally {
+    kit.paths.setDataRoot(previous);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('store: 深層合併保留舊欄位並補上新欄位', () => {
@@ -916,4 +923,60 @@ test('permissions: 中英文指令解析與 1000 筆混合事件壓力測試', (
     else engine.parseConfiguredCommand('!歌單');
   }
   assert.ok(true, '1000 筆混合事件壓力測試通過');
+});
+
+test('正式語音流程等候同一筆完成回報，積壓時保留順序', async () => {
+  const { runtime, tts } = kit;
+  const sent = [];
+  const listener = (message) => { if (message.type === 'voice.play') sent.push(message.data); };
+  const original = tts.synthesize;
+  tts.synthesize = async () => ({ ok: true, engine: 'webspeech' });
+  runtime.on('message', listener);
+  const turn = () => new Promise((resolve) => setImmediate(resolve));
+  try {
+    const ids = Array.from({ length: 20 }, (_, index) => runtime.speak(`FIFO 測試 ${index}`, 'test'));
+    runtime.setAudioHostConnected(true);
+    for (let index = 0; index < ids.length; index++) {
+      await turn();
+      assert.equal(sent.length, index + 1);
+      assert.equal(sent[index].id, ids[index]);
+      runtime.onAudioHostMessage('voice.ended', { id: 'unrelated' });
+      await turn();
+      assert.equal(sent.length, index + 1);
+      runtime.onAudioHostMessage('voice.ended', { id: ids[index] });
+    }
+    assert.equal(tts.stats().queueLength, 0);
+  } finally {
+    runtime.off('message', listener);
+    runtime.setAudioHostConnected(false);
+    tts.clearQueue();
+    tts.synthesize = original;
+  }
+});
+
+test('直播安全鎖會阻擋已下載的更新，且禁止離開程式時自動安裝', async () => {
+  const manager = new kit.UpdateManager();
+  let installs = 0;
+  const backend = {
+    on() {},
+    checkForUpdates: async () => ({ isUpdateAvailable: true, updateInfo: { version: '99.0.0' } }),
+    downloadUpdate: async () => ['update.exe'],
+    quitAndInstall: () => { installs++; }
+  };
+  manager.attachBackend(backend);
+  manager.setLiveGuard(() => true);
+  assert.equal(backend.autoInstallOnAppQuit, false);
+  assert.equal(backend.allowDowngrade, false);
+  await manager.checkForUpdates();
+  assert.equal((await manager.downloadUpdate()).phase, 'downloaded');
+  assert.equal(manager.installUpdateNow().ok, false);
+  assert.equal(installs, 0);
+  manager.setLiveGuard(() => false);
+  assert.equal(manager.installUpdateNow().ok, true);
+  assert.equal(installs, 1);
+});
+
+test('正式留言剖析器接受中英文點歌，保留關鍵字', () => {
+  assert.deepEqual(kit.parseCommand('點歌 想你的夜'), { kind: 'request', argument: '想你的夜' });
+  assert.deepEqual(kit.parseCommand('!sr 周杰倫 晴天'), { kind: 'request', argument: '周杰倫 晴天' });
 });

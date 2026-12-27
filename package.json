@@ -33,10 +33,12 @@
     "publish:downloads": "node scripts/publish-downloads.mjs"
   },
   "dependencies": {
+    "electron-updater": "6.8.3",
     "msedge-tts": "2.1.1",
     "obs-websocket-js": "5.0.6",
     "tiktok-live-connector": "2.6.0",
-    "ws": "8.23.4"
+    "ws": "8.23.4",
+    "yaml": "2.9.0"
   },
   "devDependencies": {
     "@types/node": "22.7.5",
@@ -44,6 +46,7 @@
     "@types/react-dom": "18.3.0",
     "@types/ws": "8.5.12",
     "@vitejs/plugin-react": "4.3.4",
+    "7zip-bin": "5.2.0",
     "autoprefixer": "10.4.20",
     "electron": "45.8.2",
     "electron-builder": "26.18.0",

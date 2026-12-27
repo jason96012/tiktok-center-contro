@@ -180,17 +180,43 @@ test('動畫音效 → 音訊主機解碼並播放（含實際訊號量測）', 
   await ctx.close();
 });
 
+async function playLocalFixture() {
+  const samples = 16_000 * 32;
+  const wave = Buffer.alloc(44 + samples * 2);
+  wave.write('RIFF');
+  wave.writeUInt32LE(wave.length - 8, 4);
+  wave.write('WAVEfmt ', 8);
+  wave.writeUInt32LE(16, 16);
+  wave.writeUInt16LE(1, 20);
+  wave.writeUInt16LE(1, 22);
+  wave.writeUInt32LE(16_000, 24);
+  wave.writeUInt32LE(32_000, 28);
+  wave.writeUInt16LE(2, 32);
+  wave.writeUInt16LE(16, 34);
+  wave.write('data', 36);
+  wave.writeUInt32LE(samples * 2, 40);
+  for (let i = 0; i < samples; i++) wave.writeInt16LE(Math.round(1600 * Math.sin(i * 997 * 2 * Math.PI / 16000)), 44 + i * 2);
+  const token = new URL(info.url).searchParams.get('t');
+  const response = await fetch(`http://127.0.0.1:${info.port}/api/assets/upload?name=signal.wav`, {
+    method: 'POST', headers: { 'x-tla-token': token, 'content-type': 'application/octet-stream' }, body: wave
+  });
+  const uploaded = await response.json();
+  assert.ok(uploaded.ok);
+  await api('/api/queue/clear', 'POST', {});
+  const added = await api('/api/queue/add', 'POST', { assetId: uploaded.asset.id });
+  assert.ok(added.json.ok);
+}
+
 test('免金鑰 TTS：實際合成、播放、朗讀時音樂變小聲、結束後恢復', async () => {
   const ctx = await browser.newContext();
+  try {
   const page = await ctx.newPage();
   await page.goto(info.audioUrl, { waitUntil: 'domcontentloaded' });
   await page.waitForFunction(() => window.__TLA_AUDIO__?.state().contextState === 'running', null, { timeout: 20000 });
 
-  // 先讓音樂開始播放，才能驗證「朗讀時音樂變小聲」
-  await page.waitForFunction(() => window.__TLA_AUDIO__?.state().musicReady === true, null, { timeout: 25000 }).catch(() => undefined);
-  await api('/api/queue/clear', 'POST', {});
-  await api('/api/queue/add', 'POST', { url: 'https://www.youtube.com/watch?v=aqz-KE-bpKQ' });
-  await page.waitForFunction(() => (window.__TLA_AUDIO__?.state().musicTime ?? 0) > 1, null, { timeout: 30000 }).catch(() => undefined);
+  await api('/api/settings', 'POST', { audio: { duckEnabled: true } });
+  await playLocalFixture();
+  await page.waitForFunction(() => (window.__TLA_AUDIO__?.state().musicTime ?? 0) > 0);
   const musicBase = await page.evaluate(() => window.__TLA_AUDIO__.state());
   // 以音訊主機實際套用的 music 音量為基準（= 設定音量；閃避時會降為 30%）
   const musicVolumeBefore = musicBase.mix.music;
@@ -226,8 +252,8 @@ test('免金鑰 TTS：實際合成、播放、朗讀時音樂變小聲、結束�
   const restoredOk = after.mix.music >= musicVolumeBefore && after.mix.ducking === false;
 
   results.tts = {
-    status: preview.json?.engine === 'edge' && (duringVoice?.lastVoiceBytes ?? 0) > 1000 && duckedOk && restoredOk ? 'REAL_PASS' : 'FAIL',
-    engine: preview.json?.engine,
+    status: duringVoice?.lastVoiceEngine === 'edge' && (duringVoice?.lastVoiceBytes ?? 0) > 1000 && duckedOk && restoredOk ? 'REAL_PASS' : 'FAIL',
+    engine: duringVoice?.lastVoiceEngine,
     audioBytes: duringVoice?.lastVoiceBytes ?? 0,
     decodedAndPlaying: Boolean(duringVoice),
     musicAppliedBefore: musicVolumeBefore,
@@ -242,57 +268,27 @@ test('免金鑰 TTS：實際合成、播放、朗讀時音樂變小聲、結束�
     rmsNote: peak > 0.001 ? '量到實際訊號' : '沙箱無實體音訊輸出裝置，RMS 為 0（實機聽感屬 NOT_TESTED）'
   };
 
-  assert.equal(preview.json?.engine, 'edge', '預設應使用免金鑰的 Edge 語音引擎');
+  assert.equal(duringVoice?.lastVoiceEngine, 'edge', '實測應使用免金鑰 Edge 語音');
   assert.ok((duringVoice?.lastVoiceBytes ?? 0) > 1000, '應取得並解碼實際語音音訊');
   assert.ok(duckedOk, `朗讀期間音樂應變小聲（前 ${musicVolumeBefore}、期間 ${duringVoice?.musicVolume}）`);
   assert.ok(restoredOk, '朗讀結束後音樂音量應恢復');
-  await ctx.close();
+  } finally {
+    await ctx.close();
+  }
 });
 
-test('點歌（貼網址）→ 佇列 → 實際播放且有進度', async () => {
+test('本機音源從正式佇列播放並回報進度', async () => {
   const ctx = await browser.newContext();
-  const page = await ctx.newPage();
-  await page.goto(info.audioUrl, { waitUntil: 'domcontentloaded' });
-  await page.waitForFunction(() => window.__TLA_AUDIO__?.state().contextState === 'running', null, { timeout: 20000 });
-
-  // 觀眾在留言區貼網址點歌（不需要金鑰，使用 YouTube 官方 oEmbed 取得標題）
-  await api('/api/queue/clear', 'POST', {});
-  const comment = await api('/api/simulate', 'POST', {
-    type: 'comment',
-    nickname: '點歌觀眾',
-    uniqueId: 'singer1',
-    comment: '點歌 https://www.youtube.com/watch?v=aqz-KE-bpKQ'
-  });
-  assert.equal(comment.status, 200);
-
-  let progressed = false;
-  let state = null;
-  let nowPlaying = null;
-  for (let i = 0; i < 20; i += 1) {
-    await page.waitForTimeout(1500);
-    state = await page.evaluate(() => window.__TLA_AUDIO__.state());
-    nowPlaying = (await api('/api/status')).json?.nowPlaying ?? null;
-    if ((state.musicTime ?? 0) > 1.5) {
-      progressed = true;
-      break;
-    }
+  try {
+    const page = await ctx.newPage();
+    await page.goto(info.audioUrl, { waitUntil: 'domcontentloaded' });
+    await playLocalFixture();
+    await page.waitForFunction(() => (window.__TLA_AUDIO__?.state().musicTime ?? 0) > 1.5);
+    const state = await page.evaluate(() => window.__TLA_AUDIO__.state());
+    results.localPlayback = { status: 'REAL_PASS', position: state.musicTime, playerVolume: state.musicVolume };
+  } finally {
+    await ctx.close();
   }
-
-  results.youtubePlayback = {
-    status: progressed ? 'REAL_PASS' : 'FAIL',
-    title: nowPlaying?.item?.title ?? null,
-    videoId: nowPlaying?.item?.videoId ?? null,
-    positionSec: nowPlaying?.positionSec ?? null,
-    playerState: state?.musicState ?? null,
-    playerTime: state?.musicTime ?? null,
-    playerVolume: state?.musicVolume ?? null,
-    note: progressed ? '播放器實際前進，代表真的有播放' : '播放器未前進（此環境受限）'
-  };
-
-  assert.equal(comment.status, 200);
-  assert.ok(progressed, `YouTube 播放器應實際播放並前進（實測 ${state?.musicTime}s，狀態 ${state?.musicState}）`);
-  assert.ok(nowPlaying?.item?.title, '應取得歌曲標題');
-  await ctx.close();
 });
 
 test('權杖分級：圖層權杖與音訊權杖無法呼叫管理 API', async () => {

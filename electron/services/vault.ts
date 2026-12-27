@@ -37,6 +37,7 @@ class Vault {
   private loaded = false;
 
   init(safeStorage?: SafeStorageLike): void {
+    this.keyPersisted = true;
     this.safeStorage = safeStorage ?? null;
     this.key = this.loadOrCreateKey();
     this.load();
@@ -65,7 +66,6 @@ class Vault {
           return raw;
         }
         // 沒有系統憑證保護時，舊的明文金鑰檔一律忽略（不使用、不刪除）
-        if (this.safeStorage?.isEncryptionAvailable()) return raw;
         this.keyPersisted = false;
         logger.warn('vault', '偵測到未受保護的金鑰檔，因環境不支援系統憑證保護而忽略（金鑰只在本次執行有效）');
         return crypto.randomBytes(32);
@@ -89,6 +89,7 @@ class Vault {
       }
       return fresh;
     } catch (err) {
+      this.keyPersisted = false;
       logger.error('vault', `主金鑰處理失敗，改用本次執行專用金鑰：${String(err)}`);
       return crypto.randomBytes(32);
     }
@@ -158,6 +159,18 @@ class Vault {
   /** 金鑰是否受系統憑證（Windows DPAPI）保護 */
   get encrypted(): boolean {
     return Boolean(this.safeStorage?.isEncryptionAvailable()) && this.keyPersisted;
+  }
+
+  verifyProtectedKey(): boolean {
+    if (!this.encrypted || !this.key || !this.safeStorage) return false;
+    try {
+      const raw = fs.readFileSync(this.keyPath());
+      if (raw.subarray(0, 5).toString('utf8') !== 'DPAPI') return false;
+      const decoded = Buffer.from(this.safeStorage.decryptString(raw.subarray(5)), 'base64');
+      return this.key.equals(decoded);
+    } catch {
+      return false;
+    }
   }
 
   /**

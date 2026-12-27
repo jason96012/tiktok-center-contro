@@ -3,8 +3,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { settings } from './settings.js';
 import { vault } from './vault.js';
-import { tts } from './tts.js';
-import { youtube } from './youtube.js';
+import { tts, TtsService } from './tts.js';
+import { runtime } from './runtime.js';
+import { pearManager } from './pear-manager.js';
 import { assets } from './assets.js';
 import { animations } from './animations.js';
 import { createBackup, listBackups } from './backup.js';
@@ -118,8 +119,9 @@ async function checkEdgeTts(): Promise<SelfTestCheck> {
 
 async function checkTtsQueue(): Promise<SelfTestCheck> {
   const s = settings.get();
-  const before = tts.stats();
-  const utterance = tts.enqueue('佇列測試：歡迎進入直播間', 'test', {
+  const service = new TtsService();
+  const before = service.stats();
+  const utterance = service.enqueue('佇列測試：歡迎進入直播間', 'test', {
     engine: s.tts.engine,
     voiceId: s.tts.voiceId,
     rate: s.tts.rate,
@@ -128,8 +130,8 @@ async function checkTtsQueue(): Promise<SelfTestCheck> {
     fallbackChain: s.tts.fallbackChain,
     maxQueueLength: 12
   });
-  const after = tts.stats();
-  tts.clearQueue();
+  const after = service.stats();
+  service.next();
   return utterance && after.queueLength >= before.queueLength
     ? ok('tts.queue', '語音', '語音佇列與優先權', '語音可正常進出佇列', { queued: Boolean(utterance), queueLength: after.queueLength, engine: before.activeEngine })
     : fail('tts.queue', '語音', '語音佇列與優先權', '語音無法加入佇列', '請按「一鍵修復」');
@@ -139,143 +141,36 @@ async function checkTtsPlayback(ctx: SelfTestContext): Promise<SelfTestCheck> {
   if (ctx.clientCount().audio === 0) {
     return notTested('tts.playback', '語音', '語音實際播放（音訊主機）', '音訊主機未連線（目前只有控制台在執行）', '請啟動桌面版程式（音訊主機會自動開啟），再執行一次');
   }
-  const s = settings.get();
-  const speak = async (engine: string) =>
-    tts.synthesize('播放測試，如果你聽到這段話，代表語音功能正常', {
-      engine: engine as never,
-      voiceId: engine === s.tts.engine ? s.tts.voiceId : '',
-      rate: s.tts.rate,
-      pitch: s.tts.pitch,
-      volume: s.tts.volume,
-      fallbackChain: [],
-      maxQueueLength: 5
-    });
-
-  const sendToHost = (result: { audioBase64?: string | null; mime?: string | null; engine?: string | null }, tag: string) =>
-    ctx.emit('audio', 'voice.play', {
-      id: `selftest-${tag}-${Date.now()}`,
-      text: '播放測試',
-      audioBase64: result.audioBase64,
-      mime: result.mime,
-      engine: result.engine,
-      rate: s.tts.rate,
-      pitch: s.tts.pitch,
-      volume: s.tts.volume
-    });
-
-  let result = await speak(s.tts.engine);
-  if (!result.ok) {
-    return fail('tts.playback', '語音', '語音實際播放（音訊主機）', '語音合成失敗', '請確認網路或改用其他語音引擎', {
-      engine: s.tts.engine,
-      errorCode: result.errorCode
-    });
-  }
-  sendToHost(result, 'main');
-  let started = await ctx.waitForAudioEvent(['voice.started', 'voice.error'], 8000);
-  let usedEngine = result.engine;
-  let fallbackNote = '';
-  if (!started || started.type === 'voice.error') {
-    // 設定的引擎是系統語音但這台電腦沒有安裝系統語音時，改用免金鑰雲端語音再驗一次「播放鏈」，
-    // 並在說明中寫清楚是哪一個引擎，絕不把替代引擎說成原本的引擎。
-    // 只挑「真的會產生音訊」的引擎：edge 免金鑰且可實際合成，windows／webspeech 在沒有語音的機器上不會有聲音
-    const alt = s.tts.engine === 'edge' ? 'google' : 'edge';
-    if (started && started.type === 'voice.error') {
-      const retry = await speak(alt);
-      if (retry.ok) {
-        result = retry;
-        usedEngine = retry.engine;
-        fallbackNote = s.tts.engine === 'webspeech' ? `系統語音不可用（${(started?.data as { code?: string } | undefined)?.code ?? '無回應'}），改用 ${retry.engine} 引擎驗證播放` : `原引擎回報錯誤，改用 ${retry.engine} 引擎驗證播放`;
-        sendToHost(retry, 'alt');
-        started = await ctx.waitForAudioEvent(['voice.started', 'voice.error'], 8000);
-      }
-    }
-  }
-  if (!started || started.type === 'voice.error') {
-    const code = (started?.data as { code?: string } | undefined)?.code;
-    return notTested(
-      'tts.playback',
-      '語音',
-      '語音實際播放（音訊主機）',
-      code === 'no-voices' ? '這台電腦沒有安裝系統語音，音訊主機沒有實際播放' : '已送出語音，但音訊主機沒有回報開始播放',
-      '請在 Windows 上執行，或把語音引擎改成免金鑰雲端語音後再測一次'
-    );
-  }
-  const ended = await ctx.waitForAudioEvent(['voice.ended'], 20000);
-  return ended
-    ? ok('tts.playback', '語音', '語音實際播放（音訊主機）', `音訊主機已解碼並播放語音、回報播放結束${fallbackNote ? `（${fallbackNote}）` : ''}`, {
-        engine: usedEngine,
-        bytes: result.audioBase64 ? Math.round((result.audioBase64.length * 3) / 4) : 0,
-        fallback: fallbackNote || undefined
-      })
-    : notTested('tts.playback', '語音', '語音實際播放（音訊主機）', '語音開始播放但沒有回報結束', '請確認音訊裝置沒有被切換或關閉');
+  const id = runtime.speak('播放測試，如果你聽到這段話，代表語音功能正常', 'test');
+  if (!id) return notTested('tts.playback', '語音', '語音播放', '測試語音未入列', '請稍後再試');
+  const result = await ctx.waitForAudioEvent(['voice.ended', 'voice.error'], 30_000, (data) =>
+    (data as { id?: string })?.id === id);
+  return result?.type === 'voice.ended'
+    ? ok('tts.playback', '語音', '語音播放', '正式語音佇列已收到該測試語音的完成回報')
+    : notTested('tts.playback', '語音', '語音播放', '期限內沒有收到該語音的完成回報', '檢查語音引擎與音訊裝置後重試');
 }
 
-async function checkYoutubeOembed(): Promise<SelfTestCheck> {
-  const song = await youtube.lookupVideo('aqz-KE-bpKQ');
-  return song
-    ? ok('youtube.oembed', '點歌', '貼網址點歌（不用金鑰）', `已向 YouTube 取得影片資訊：${song.title.slice(0, 40)}`, {
-        title: song.title,
-        durationSec: song.durationSec,
-        videoId: song.videoId
-      })
-    : fail('youtube.oembed', '點歌', '貼網址點歌（不用金鑰）', '無法取得影片資訊', '請確認網路可連線 YouTube');
+async function checkPearSearch(): Promise<SelfTestCheck> {
+  const status = pearManager.status();
+  if (!status.connected) {
+    return notTested('pear.search', '點歌', 'Pear Desktop 關鍵字搜尋', status.lastError ?? 'Pear 本機 API 尚未連線', '從音樂播放器頁面啟動或修復 Pear Desktop');
+  }
+  const songs = await pearManager.adapter.searchSongs('Big Buck Bunny');
+  return songs.length
+    ? ok('pear.search', '點歌', 'Pear Desktop 關鍵字搜尋', `已透過本機 API 取得 ${songs.length} 筆搜尋結果`)
+    : fail('pear.search', '點歌', 'Pear Desktop 關鍵字搜尋', '本機 API 未回傳可加入佇列的搜尋結果', '確認播放器網路與 API 狀態');
 }
 
-async function checkYoutubeSearch(): Promise<SelfTestCheck> {
-  const key = vault.get('youtubeApiKey');
-  if (settings.get().youtube.searchSource === 'manual' || !key) {
-    return notTested('youtube.search', '點歌', '官方關鍵字搜尋', '目前可使用免金鑰手動選歌與網址或 ID 點歌', '如要測試自動關鍵字搜尋，請選擇官方 Data API 並設定金鑰');
+async function checkPearPlayback(): Promise<SelfTestCheck> {
+  const first = await pearManager.adapter.getState();
+  if (!pearManager.status().connected || !first.videoId || first.isPaused) {
+    return notTested('pear.playback', '點歌', 'Pear Desktop 播放進度', '暫無播放中的歌曲', '以有權使用的曲目開始播放後再執行自測');
   }
-  const result = await youtube.search('晴天', settings.get().youtube.searchCacheTtlHours);
-  if (!result.ok) {
-    return fail('youtube.search', '點歌', '關鍵字搜尋（需 YouTube 金鑰）', `搜尋失敗：${result.errorCode ?? '未知錯誤'}`, result.errorCode === 'E_YT_QUOTA_EXCEEDED' ? '今日額度已用完，仍可貼網址點歌，明天會自動恢復' : '請確認金鑰是否正確、是否已啟用 YouTube Data API v3');
-  }
-  return ok('youtube.search', '點歌', '關鍵字搜尋（需 YouTube 金鑰）', `搜尋成功，回傳 ${result.songs.length} 首`, {
-    songs: result.songs.length,
-    first: result.songs[0]?.title,
-    cached: result.cached
-  });
-}
-
-async function checkYoutubePlayback(ctx: SelfTestContext): Promise<SelfTestCheck> {
-  if (ctx.clientCount().audio === 0) {
-    return notTested('youtube.playback', '點歌', 'YouTube 實際播放', '音訊主機未連線，無法驗證播放', '請啟動桌面版程式後再測');
-  }
-  const s = settings.get();
-  const videoId = 'aqz-KE-bpKQ';
-  ctx.emit('audio', 'music.play', { videoId, startSec: 0, volume: s.youtube.musicVolume });
-
-  const started = await ctx.waitForAudioEvent(['music.started', 'music.error'], 15_000, (data) => {
-    const d = data as { videoId?: string; code?: string } | undefined;
-    return d?.videoId === videoId || typeof d?.code === 'string';
-  });
-  if (!started) {
-    ctx.emit('audio', 'music.stop');
-    return notTested('youtube.playback', '點歌', 'YouTube 實際播放', '播放器沒有回報播放（可能被地區或嵌入限制擋住）', '請改用其他影片網址測試；仍無法播放時，系統會自動跳過並記錄原因');
-  }
-  if (started.type === 'music.error') {
-    const code = (started.data as { code?: string } | undefined)?.code;
-    ctx.emit('audio', 'music.stop');
-    return notTested(
-      'youtube.playback',
-      '點歌',
-      'YouTube 實際播放',
-      code === 'E_AUTOPLAY_BLOCKED' ? '瀏覽器要求先在播放器視窗手動按一次播放' : '播放器回報錯誤',
-      '請在音樂播放器視窗按一次播放鍵，然後重新測試'
-    );
-  }
-  // 只有 started 不算播放成功：必須看到播放時間真的前進
-  const progress = await ctx.waitForAudioEvent(['music.progress'], 12_000, (data) => {
-    const d = data as { positionSec?: number; source?: string } | undefined;
-    return (d?.source ?? 'youtube') === 'youtube' && (d?.positionSec ?? 0) > 0;
-  });
-  ctx.emit('audio', 'music.stop');
-  return progress
-    ? ok('youtube.playback', '點歌', 'YouTube 實際播放', '官方播放器已開始播放且播放時間確實前進（未繞過廣告或限制）', {
-        videoId,
-        positionSec: (progress.data as { positionSec?: number }).positionSec ?? 0
-      })
-    : notTested('youtube.playback', '點歌', 'YouTube 實際播放', '播放器已開始但時間沒有前進（可能停在廣告或載入中）', '稍後再測一次，或改用其他影片');
+  await new Promise((resolve) => setTimeout(resolve, 1600));
+  const second = await pearManager.adapter.getState();
+  return first.videoId === second.videoId && (second.elapsedSeconds ?? 0) > (first.elapsedSeconds ?? 0)
+    ? ok('pear.playback', '點歌', 'Pear Desktop 播放進度', '本機 API 已回報同一曲目的播放時間前進，音訊輸出需以直播軟體確認')
+    : notTested('pear.playback', '點歌', 'Pear Desktop 播放進度', '未觀測到同一曲目的播放進度前進', '請於歌曲穩定播放期間重試');
 }
 
 async function checkLocalMusic(ctx: SelfTestContext): Promise<SelfTestCheck> {
@@ -477,11 +372,13 @@ async function checkSecurityTokens(ctx: SelfTestContext): Promise<SelfTestCheck>
 }
 
 async function checkSecuritySecretStorage(): Promise<SelfTestCheck> {
-  const summary = vault.summary();
-  const encrypted = summary.encrypted;
+  const encrypted = vault.verifyProtectedKey();
   const plaintextHits = vault.scanForPlaintextLeaks();
+  if (process.platform !== 'win32' || !process.versions.electron) {
+    return notTested('security.secrets', '安全', '金鑰加密儲存（Windows DPAPI）', '目前執行環境沒有 Windows Electron DPAPI', '在 Windows 桌面版執行自測');
+  }
   if (!encrypted) {
-    return notTested('security.secrets', '安全', '金鑰加密儲存（Windows DPAPI）', '此環境沒有系統憑證保護機制（非 Windows），金鑰只存在記憶體、不會寫入明文', '在 Windows 上執行時會自動使用 DPAPI；此項需在 Windows 實機驗證');
+    return fail('security.secrets', '安全', '金鑰加密儲存（Windows DPAPI）', 'Windows 桌面版未能使用系統憑證保護金鑰', '檢查 Windows 使用者設定檔與資料目錄權限');
   }
   return plaintextHits === 0
     ? ok('security.secrets', '安全', '金鑰加密儲存（Windows DPAPI）', '金鑰以系統憑證保護加密，檔案內沒有明文金鑰樣式', { encrypted, plaintextHits })
@@ -547,9 +444,8 @@ const ALL_CHECKS: Array<{ id: string; run: (ctx: SelfTestContext) => Promise<Sel
   { id: 'tts.queue', run: () => checkTtsQueue() },
   { id: 'tts.playback', run: (ctx) => checkTtsPlayback(ctx) },
   { id: 'audio.chain', run: (ctx) => checkAudioChain(ctx) },
-  { id: 'youtube.oembed', run: () => checkYoutubeOembed() },
-  { id: 'youtube.search', run: () => checkYoutubeSearch() },
-  { id: 'youtube.playback', run: (ctx) => checkYoutubePlayback(ctx) },
+  { id: 'pear.search', run: () => checkPearSearch() },
+  { id: 'pear.playback', run: () => checkPearPlayback() },
   { id: 'music.local', run: (ctx) => checkLocalMusic(ctx) },
   { id: 'tiktok.connect', run: (ctx) => checkTiktok(ctx) },
   { id: 'animation.rules', run: () => checkAnimationRules() },

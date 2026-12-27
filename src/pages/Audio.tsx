@@ -17,7 +17,7 @@ export default function AudioPage(): JSX.Element {
     <div>
       <PageHeader
         title="音訊控制中心"
-        description="分別控制音樂、語音、特效與提示音。語音或特效播放時，背景音樂會自動降低，結束後平滑恢復。"
+        description="分別調整音樂、語音與音效。開啟自動閃避後，說話或特效播放時會降低背景音樂。"
         actions={
           <div className="flex gap-2">
             <Button size="sm" onClick={() => setWizardOpen(true)}>音訊測試精靈</Button>
@@ -44,9 +44,21 @@ export default function AudioPage(): JSX.Element {
         <Card title="各頻道音量" description="四組音量互不影響，方便你平衡音樂與語音">
           <div className="space-y-4">
             <Slider label="總音量" value={audio.masterVolume} onChange={(v) => patch({ masterVolume: v })} suffix="%" hint="建議維持 100%，個別頻道再調整" />
-            <Slider label="背景音樂（YouTube）" value={audio.musicVolume} onChange={(v) => patch({ musicVolume: v })} suffix="%" />
-            <Slider label="Google 小姐語音" value={audio.voiceVolume} onChange={(v) => patch({ voiceVolume: v })} suffix="%" />
-            <Slider label="動畫／送禮音效" value={audio.effectVolume} onChange={(v) => patch({ effectVolume: v })} suffix="%" />
+            {([
+              ['music', '音樂', 'musicVolume'],
+              ['voice', '語音', 'voiceVolume'],
+              ['effect', '音效', 'effectVolume']
+            ] as const).map(([channel, label, volume]) => (
+              <div key={channel} className="space-y-2">
+                <Slider label={label} value={audio[volume]} onChange={(v) => patch({ [volume]: v })} suffix="%" />
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <Toggle label={`啟用${label}`} checked={audio[`${channel}Enabled`] !== false}
+                    onChange={(v) => patch({ [`${channel}Enabled`]: v })} />
+                  <Toggle label={`${label}靜音`} checked={Boolean(audio[`${channel}Muted`])}
+                    onChange={(v) => patch({ [`${channel}Muted`]: v })} />
+                </div>
+              </div>
+            ))}
           </div>
         </Card>
 

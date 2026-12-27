@@ -14,7 +14,7 @@ try {
     if (Test-Path -LiteralPath (Join-Path $destination "win-unpacked")) {
         $packageRoot = Join-Path $destination "win-unpacked"
     }
-    foreach ($relative in @("vulkan-1.dll", "resources/app.asar", "resources/default-assets", "resources/docs")) {
+    foreach ($relative in @("vulkan-1.dll", "resources/app.asar", "resources/default-assets", "resources/docs", "resources/pear-tools/7za.exe")) {
         if (!(Test-Path -LiteralPath (Join-Path $packageRoot $relative))) { throw "缺少 $relative" }
     }
     foreach ($file in Get-ChildItem (Join-Path $release "win-unpacked") -File -Recurse) {
@@ -31,7 +31,7 @@ try {
     foreach ($entry in @("/dist/main/main.js", "/dist/web/index.html", "/dist/web/audio-host.html", "/dist/web/overlay/view.html")) {
         if ($entry -notin ($entries -replace '\\', '/')) { throw "app.asar 缺少 $entry" }
     }
-    $lines = foreach ($artifact in @($zip, $installer)) {
+    $lines = foreach ($artifact in (@($zip, $installer) + @(Get-ChildItem $release -File | Where-Object { $_.Name -eq "latest.yml" -or $_.Extension -eq ".blockmap" } | ForEach-Object FullName))) {
         $hash = (Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash.ToLowerInvariant()
         "$hash  $([IO.Path]::GetFileName($artifact))"
     }

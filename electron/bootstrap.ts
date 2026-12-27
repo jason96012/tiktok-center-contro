@@ -1,3 +1,4 @@
+import { pearManager } from './services/pear-manager.js';
 import path from 'node:path';
 import fs from 'node:fs';
 import { settings } from './services/settings.js';
@@ -74,6 +75,7 @@ export async function boot(options: BootOptions): Promise<BootResult> {
 
   // 若已完成精靈且設定為自動連線，直接啟動助手（真正的「一鍵開播」）
   const s = settings.get();
+  if (!options.headless && s.youtube.enabled) void pearManager.start();
   if (s.wizardCompleted && s.tiktok.autoConnect && s.tiktok.username) {
     runtime.start().catch((err) => logger.warn('boot', `自動啟動直播助手失敗：${String(err)}`));
   }
@@ -83,6 +85,7 @@ export async function boot(options: BootOptions): Promise<BootResult> {
 
 export function shutdown(): void {
   watchdog.stop();
+  pearManager.stop();
   void runtime.stop();
   settings.persistNow();
   logger.info('boot', '程式準備結束');

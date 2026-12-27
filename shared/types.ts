@@ -194,6 +194,12 @@ export interface AssetRecord {
 }
 
 export interface AudioSettings {
+  musicEnabled?: boolean;
+  voiceEnabled?: boolean;
+  effectEnabled?: boolean;
+  musicMuted?: boolean;
+  voiceMuted?: boolean;
+  effectMuted?: boolean;
   masterVolume: number;
   musicVolume: number;
   voiceVolume: number;

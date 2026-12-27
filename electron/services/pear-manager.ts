@@ -1,7 +1,9 @@
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import fsp from 'node:fs/promises';
+import { extractPearArchive, installInventory, PEAR_ARCHIVE_BYTES, PEAR_ARCHIVE_SHA256, PEAR_EXECUTABLE } from './pear-install.js';
 import { dataRoot } from './paths.js';
 import { PearPlayerAdapter } from './pear-player.js';
 import { logger } from './logger.js';
@@ -23,8 +25,8 @@ export function pearCacheDir(): string {
   return path.join(dataRoot(), 'pear-desktop');
 }
 
-export function ensurePearApiServerConfig(): string | undefined {
-  const appData = process.env.APPDATA || path.join(process.env.HOME || process.cwd(), '.config');
+export function ensurePearApiServerConfig(videoId?: string): string | undefined {
+  const appData = path.join(dataRoot(), 'pear-profile');
   const cfgDir = path.join(appData, 'YouTube Music');
   const cfgFile = path.join(cfgDir, 'config.json');
   const tokenFile = path.join(dataRoot(), 'pear-api-token.json');
@@ -45,17 +47,29 @@ export function ensurePearApiServerConfig(): string | undefined {
     }
     const plugins = (existing.plugins && typeof existing.plugins === 'object' ? existing.plugins : {}) as Record<string, unknown>;
     const apiPlugin = (plugins['api-server'] && typeof plugins['api-server'] === 'object' ? plugins['api-server'] : {}) as Record<string, unknown>;
+    for (const plugin of ['adblocker', 'do-not-track', 'sponsorblock', 'downloader']) {
+      plugins[plugin] = { enabled: false };
+    }
     plugins['api-server'] = {
       ...apiPlugin,
       enabled: true,
       hostname: '127.0.0.1',
       port: 26538,
       authStrategy: 'AUTH_AT_FIRST',
-      secret: token
+      secret: token,
+      authorizedClients: ['tiktok-live-assistant'],
+      useHttps: false
     };
     fs.mkdirSync(cfgDir, { recursive: true });
-    fs.writeFileSync(cfgFile, JSON.stringify({ ...existing, plugins }, null, 2), 'utf8');
-    return token;
+    const url = videoId ? `https://music.youtube.com/watch?v=${videoId}` : 'https://music.youtube.com/';
+    fs.writeFileSync(cfgFile, JSON.stringify({
+      ...existing, url,
+      options: { ...(existing.options as object), resumeOnStart: Boolean(videoId), autoUpdates: false },
+      plugins
+    }, null, 2), 'utf8');
+    const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
+    const payload = `${encode({ alg: 'HS256', typ: 'JWT' })}.${encode({ id: 'tiktok-live-assistant', iat: Math.floor(Date.now() / 1000) })}`;
+    return `${payload}.${crypto.createHmac('sha256', token).update(payload).digest('base64url')}`;
   } catch (err) {
     logger.warn('pear', `自動寫入 Pear Desktop API 設定失敗：${err instanceof Error ? err.message : String(err)}`);
     return undefined;
@@ -112,66 +126,88 @@ export class PearProcessManager {
     }
   }
 
-  async ensureInstalled(): Promise<{ ok: boolean; skipped?: boolean; sha256?: string; error?: string }> {
-    const dir = pearCacheDir();
-    const metaPath = path.join(dir, 'meta.json');
-    if (this.resolveExecutable() && fs.existsSync(metaPath)) {
+  private installation?: Promise<{ ok: boolean; skipped?: boolean; sha256?: string; error?: string }>;
+  private verifiedExecutable: string | null = null;
+
+  ensureInstalled(): Promise<{ ok: boolean; skipped?: boolean; sha256?: string; error?: string }> {
+    return this.installation ??= this.install().finally(() => { this.installation = undefined; });
+  }
+
+  private async install(): Promise<{ ok: boolean; skipped?: boolean; sha256?: string; error?: string }> {
+    if (process.platform !== 'win32' || process.arch !== 'x64') {
+      return { ok: false, error: '自動安裝 Pear Desktop 需要 Windows x64' };
+    }
+    this.verifiedExecutable = null;
+    const root = pearCacheDir();
+    const target = path.join(root, PEAR_PINNED_VERSION);
+    const executable = path.join(target, 'app', PEAR_EXECUTABLE);
+    const controller = new AbortController();
+    this.downloadAbort = controller;
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(600_000)]);
+    let staging: string | undefined;
+    try {
       try {
-        const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as { version?: string; sha256?: string };
-        if (meta.version === PEAR_PINNED_VERSION) {
-          this.downloadState = { ...this.downloadState, phase: 'ready', percent: 100 };
-          return { ok: true, skipped: true, sha256: meta.sha256 };
+        const metadata = JSON.parse(await fsp.readFile(path.join(target, 'meta.json'), 'utf8'));
+        const actual = await installInventory(path.join(target, 'app'));
+        if (metadata.sha256 === PEAR_ARCHIVE_SHA256 && actual[PEAR_EXECUTABLE] &&
+          Object.keys(actual).length === Object.keys(metadata.files).length &&
+          Object.entries(actual).every(([file, hash]) => metadata.files[file] === hash)) {
+          this.verifiedExecutable = executable;
+          this.downloadState = { ...this.downloadState, phase: 'ready', percent: 100, error: undefined };
+          return { ok: true, skipped: true, sha256: PEAR_ARCHIVE_SHA256 };
         }
       } catch {
-        // meta corrupt -> re-download
+        // Missing or damaged cache is rebuilt in a separate directory.
       }
-    }
-    fs.mkdirSync(dir, { recursive: true });
-    const archivePath = path.join(dir, `pear-desktop-${PEAR_PINNED_VERSION}.nsis.7z`);
-    this.downloadAbort = new AbortController();
-    this.downloadState = { phase: 'downloading', percent: 0, bytesReceived: 0, totalBytes: 0, version: PEAR_PINNED_VERSION };
-    try {
-      const res = await fetch(PEAR_DOWNLOAD_URL, { signal: this.downloadAbort.signal });
-      if (!res.ok) throw new Error(`下載失敗（HTTP ${res.status}）`);
-      const total = Number(res.headers.get('content-length') ?? 0);
-      this.downloadState.totalBytes = total;
-      const chunks: Buffer[] = [];
-      let received = 0;
-      const reader = res.body?.getReader();
-      if (!reader) throw new Error('回應串流不可用');
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        const buf = Buffer.from(value);
-        chunks.push(buf);
-        received += buf.length;
-        this.downloadState.bytesReceived = received;
-        this.downloadState.percent = total > 0 ? Math.min(99, Math.round((received / total) * 100)) : 0;
-      }
-      const data = Buffer.concat(chunks);
-      this.downloadState.phase = 'verifying';
-      if (data.length < 1024 * 1024) throw new Error('下載檔案過小，可能已損毀');
-      const sha256 = crypto.createHash('sha256').update(data).digest('hex');
-      fs.writeFileSync(archivePath, data);
-      this.downloadState.phase = 'extracting';
+      await fsp.mkdir(root, { recursive: true });
+      staging = await fsp.mkdtemp(path.join(root, 'install-'));
+      const archive = path.join(staging, 'player.7z');
+      this.downloadState = { phase: 'downloading', percent: 0, bytesReceived: 0, totalBytes: PEAR_ARCHIVE_BYTES, version: PEAR_PINNED_VERSION };
+      const res = await fetch(PEAR_DOWNLOAD_URL, { signal });
+      if (!res.ok || !res.body) throw new Error(`下載失敗（HTTP ${res.status}）`);
+      const hash = crypto.createHash('sha256');
+      let size = 0;
+      const output = await fsp.open(archive, 'wx');
       try {
-        execFileSync('7z', ['x', archivePath, `-o${dir}`, '-y'], { stdio: 'ignore' });
-      } catch {
-        execFileSync('tar', ['-xf', archivePath, '-C', dir], { stdio: 'ignore' });
+        for await (const data of res.body as unknown as AsyncIterable<Uint8Array>) {
+          size += data.length;
+          if (size > PEAR_ARCHIVE_BYTES) throw new Error('Pear 安裝檔大小超出預期');
+          hash.update(data);
+          await output.writeFile(data);
+          this.downloadState.bytesReceived = size;
+          this.downloadState.percent = Math.min(99, Math.floor(size * 100 / PEAR_ARCHIVE_BYTES));
+        }
+      } finally {
+        await output.close();
       }
-      if (!this.resolveExecutable()) {
-        throw new Error('解壓縮後找不到 Pear Desktop 執行檔');
+      this.downloadState.phase = 'verifying';
+      if (size !== PEAR_ARCHIVE_BYTES || hash.digest('hex') !== PEAR_ARCHIVE_SHA256) {
+        throw new Error('Pear 安裝檔大小或 SHA256 驗證失敗');
       }
-      fs.writeFileSync(metaPath, JSON.stringify({ version: PEAR_PINNED_VERSION, sha256, downloadedAt: Date.now() }, null, 2));
+      signal.throwIfAborted();
+      this.downloadState.phase = 'extracting';
+      const destination = path.join(staging, 'app');
+      await extractPearArchive(archive, destination, signal);
+      const files = await installInventory(destination);
+      if (!files[PEAR_EXECUTABLE] || !files[path.join('resources', 'app.asar')]) {
+        throw new Error('Pear Desktop 安裝檔案不完整');
+      }
+      signal.throwIfAborted();
+      await fsp.unlink(archive);
+      await fsp.writeFile(path.join(staging, 'meta.json'), JSON.stringify({ sha256: PEAR_ARCHIVE_SHA256, files }));
+      await fsp.rm(target, { recursive: true, force: true });
+      await fsp.rename(staging, target);
+      this.verifiedExecutable = executable;
       this.downloadState = { ...this.downloadState, phase: 'ready', percent: 100 };
-      return { ok: true, skipped: false, sha256 };
+      return { ok: true, sha256: PEAR_ARCHIVE_SHA256 };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      this.downloadState = { ...this.downloadState, phase: 'error', error: msg };
-      logger.warn('pear', `自動下載 Pear Desktop 失敗：${msg}`);
+      this.downloadState = { ...this.downloadState, phase: controller.signal.aborted ? 'idle' : 'error', error: msg };
+      logger.warn('pear', `自動安裝 Pear Desktop 失敗：${msg}`);
       return { ok: false, error: msg };
     } finally {
       this.downloadAbort = null;
+      if (staging) await fsp.rm(staging, { recursive: true, force: true }).catch(() => {});
     }
   }
 
@@ -180,16 +216,8 @@ export class PearProcessManager {
   }
 
   resolveExecutable(): string | null {
-    const cacheDir = pearCacheDir();
-    const candidates = [
-      process.env.TLA_PEAR_EXE,
-      path.join(cacheDir, 'YouTube Music.exe'),
-      path.join(cacheDir, 'Pear Desktop.exe'),
-      path.join(process.resourcesPath ?? '', 'pear-desktop', 'YouTube Music.exe'),
-      path.join(process.resourcesPath ?? '', 'pear-desktop', 'Pear Desktop.exe'),
-      path.join(process.cwd(), 'resources', 'pear-desktop', 'YouTube Music.exe'),
-      path.join(process.cwd(), 'resources', 'pear-desktop', 'Pear Desktop.exe')
-    ].filter((p): p is string => Boolean(p));
+    const candidates = [process.env.TLA_PEAR_EXE, this.verifiedExecutable]
+      .filter((p): p is string => Boolean(p));
     for (const candidate of candidates) {
       if (fs.existsSync(candidate)) return candidate;
     }
@@ -208,37 +236,103 @@ export class PearProcessManager {
     };
   }
 
-  async start(): Promise<boolean> {
+  private startup?: Promise<boolean>;
+
+  start(videoId?: string): Promise<boolean> {
     this.stopping = false;
-    ensurePearApiServerConfig();
+    return this.startup ??= this.launch(videoId).finally(() => { this.startup = undefined; });
+  }
+
+  private async launch(videoId?: string): Promise<boolean> {
+    if (!process.env.TLA_PEAR_EXE && (process.platform !== 'win32' || !process.versions.electron)) return false;
+    const credential = ensurePearApiServerConfig(videoId);
+    if (!credential) {
+      this.lastError = '無法建立 Pear Desktop API 授權';
+      return false;
+    }
+    this.adapter.setToken(credential);
     const state = await this.adapter.getState();
+    if (this.stopping) return false;
     if (state.connected) {
       this.connected = true;
       this.startHealthCheck();
       return true;
     }
-    const exe = this.resolveExecutable();
-    if (!exe) {
-      this.lastError = '找不到隨包附帶的 Pear Desktop 執行檔';
-      return false;
+    if (this.child && this.child.exitCode === null) return false;
+    if (!this.resolveExecutable()) {
+      const result = await this.ensureInstalled();
+      if (!result.ok) this.lastError = result.error;
     }
+    const exe = this.resolveExecutable();
+    if (!exe || this.stopping) return false;
     try {
-      this.child = spawn(exe, [], { stdio: 'ignore', windowsHide: false });
-      this.child.once('exit', (code) => {
+      const child = spawn(exe, [], {
+        stdio: 'ignore',
+        windowsHide: true,
+        env: { ...process.env, APPDATA: path.join(dataRoot(), 'pear-profile') }
+      });
+      this.child = child;
+      child.once('error', (error) => {
+        if (this.child !== child) return;
+        this.child = null;
+        this.connected = false;
+        this.lastError = error.message;
+      });
+      child.once('exit', (code) => {
+        if (this.child !== child) return;
         this.child = null;
         this.connected = false;
         if (!this.stopping && this.restarts < MAX_RESTARTS) {
           this.restarts += 1;
           logger.warn('pear', `Pear Desktop 意外結束（code=${code}），正在第 ${this.restarts} 次重啟`);
-          setTimeout(() => void this.start(), 2000);
+          setTimeout(() => { if (!this.stopping) void this.start(); }, 2000);
         }
       });
+      for (let attempt = 0; attempt < 30 && !this.stopping && this.child === child; attempt++) {
+        const state = await this.adapter.getState();
+        if (state.connected && !this.stopping && this.child === child) {
+          this.connected = true;
+          this.lastError = undefined;
+          this.startHealthCheck();
+          return true;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+      }
+      this.lastError ??= 'Pear Desktop 未在期限內完成 API 連線';
       this.startHealthCheck();
-      return true;
+      return false;
     } catch (err) {
       this.lastError = err instanceof Error ? err.message : String(err);
       logger.error('pear', `無法啟動 Pear Desktop：${this.lastError}`);
       return false;
+    }
+  }
+
+  async openVideo(videoId: string, signal: AbortSignal): Promise<boolean> {
+    if (!/^[\w-]{11}$/.test(videoId) || signal.aborted || !this.child) return false;
+    const child = this.child;
+    const startup = this.startup;
+    const exited = new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => {
+        child.off('exit', onExit);
+        resolve(false);
+      }, 3000);
+      function onExit() {
+        clearTimeout(timer);
+        resolve(true);
+      }
+      child.once('exit', onExit);
+    });
+    this.stop();
+    if (!await exited) return false;
+    await startup;
+    if (signal.aborted) return false;
+    const cancel = () => this.stop();
+    signal.addEventListener('abort', cancel, { once: true });
+    try {
+      return await this.start(videoId);
+    } finally {
+      signal.removeEventListener('abort', cancel);
     }
   }
 
@@ -247,7 +341,9 @@ export class PearProcessManager {
     this.healthTimer = setInterval(() => {
       if (this.stopping) return;
       void this.adapter.getState().then((s) => {
+        if (this.stopping) return;
         this.connected = s.connected;
+        if (s.connected) this.lastError = undefined;
         if (!s.connected && s.error) this.lastError = s.error;
       });
     }, HEALTH_INTERVAL_MS);
@@ -255,6 +351,7 @@ export class PearProcessManager {
 
   stop(): void {
     this.stopping = true;
+    this.cancelDownload();
     if (this.healthTimer) {
       clearInterval(this.healthTimer);
       this.healthTimer = null;
@@ -268,10 +365,12 @@ export class PearProcessManager {
 
   /** 一鍵修復 Pear Desktop：重建 API 設定、重設異常狀態並嘗試重新啟動 */
   async repair(): Promise<{ ok: boolean; status: PearManagerStatus; message: string }> {
+    const pending = this.startup;
     this.stop();
+    await pending;
     this.restarts = 0;
     this.lastError = undefined;
-    ensurePearApiServerConfig();
+    this.verifiedExecutable = null;
     if (!this.resolveExecutable()) {
       const dl = await this.ensureInstalled();
       if (!dl.ok) {

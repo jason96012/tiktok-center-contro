@@ -1,33 +1,26 @@
-# 剩餘任務與驗證狀態清單（REMAINING_TASKS.md）
+# 接手稽核與剩餘任務
 
-- **分支**：`arena/c2c07668-tiktok-center-contro`
-- **Pull Request**：PR #1（`OPEN`，未合併，未發布正式 Release）
-- **更新日期**：2026-12-27
+工作分支 `arena/c2c07668-tiktok-center-contro`。接手基準 `a45d76b980145ee9ff263de4f612f62daef48c4b`，對應仍開啟的 PR #1。
 
-## 一、已完成並通過自動化測試（`SIM_PASS`）
+## 驗收狀態
 
-1. 既有核心修復：P0-01 動畫自動清理、P0-04 TTS 嚴格 FIFO（`seq`）、P1-01/02/03 音效與進場文字、三通道獨立音量與 `duckEnabled` 預設關閉、DPAPI header slice 修正。
-2. Pear Desktop 整合：`PearPlayerAdapter`（loopback-only + Bearer Token）、`PearProcessManager`（持久化快取目錄 `dataRoot()/pear-desktop`、自動下載與 SHA-256 計算、`.nsis.7z` 解壓縮呼叫、雙向播放器互斥切換、免 API Key 關鍵字搜尋）。
-3. 點歌權限與規則系統：`shared/song-permissions.ts`、`electron/services/song-permissions.ts`、`src/pages/SongPermissions.tsx`、權杖保護 API `/api/song-permissions*`、`runtime.ts` 指令攔截與送禮解鎖、投票綁定 `songId`、1,000 筆混合事件壓力測試。
-4. 共用免金鑰搜尋 API：`POST /api/music/search`（優先呼叫 Pear Desktop，備援 YouTube API）。
-5. 線上自動更新框架：`electron/services/updater.ts`（GitHub Releases `jason96012/tiktok-center-contro`、禁止降版、直播安全鎖）、`src/pages/Updates.tsx`、`/api/updater*` API、`.github/workflows/release-windows.yml`（Draft Release only）。
-5. 發行包瘦身：自 `electron-builder.yml` `extraResources` 移除內嵌 Pear Desktop，主程式更新時未變更播放器下載量為 0 MB。
-6. 健康檢查修復：`runtime.ts` 納入 `pearManager.status()`，側邊欄更名為「音樂播放器」。
-7. **自動化測試基線**：`npm run typecheck` PASS、`npm run build` PASS、`npm test` **73/73 PASS**。
+- `REAL_PASS` 表示已觀測到指定實際行為。
+- `SIM_PASS` 表示自動測試使用模擬服務、事件或回報。
+- `FAIL` 表示已執行但不符合預期。
+- `NOT_IMPLEMENTED` 表示功能仍缺實作。
+- `NOT_VERIFIED` 表示程式路徑已有實作，需要執行指定驗收。
+- `BLOCKED` 表示驗收欠缺明確的環境或授權。
 
-## 二、尚未實作（`NOT_IMPLEMENTED`）
+| 功能 | 狀態 | 證據或剩餘工作 |
+| --- | --- | --- |
+| Pear 固定版本下載 | REAL_PASS | GitHub v3.12.1 資產實際下載 133,031,340 bytes，SHA256 與官方發行資產 digest 一致。 |
+| Pear 隨包解壓與安裝快取 | NOT_VERIFIED | Windows x64 內附 7za，下載串流比對固定雜湊，檢查封裝路徑，在暫存目錄解壓並核對快取清單。待驗證 Windows 實際解壓、快取修復與重用。 |
+| Pear 授權、啟動與異常修復 | NOT_VERIFIED | 專用設定目錄、loopback JWT、API 連線等待與修復路由已接線。Windows 實機需確認實際設定路徑、首次啟動和斷線恢復。 |
+| 主播與觀眾搜尋、選播、切換及拖曳 | NOT_VERIFIED | 共用 Pear 搜尋解析及主佇列。Pear 的選曲、進度與和舊播放器交接需以實機驗證。 |
+| 進階觀眾權限動作 | NOT_VERIFIED | `priority`、`insert_now`、`remove_other`、撤銷與查詢各有正式執行分支。需驗證自訂別名與多角色實際操作。 |
+| 三通道、動畫與 TTS | NOT_VERIFIED | 增加通道開關／靜音與序列化語音派送。實際聲音捕捉和直播應用程式輸出需 Windows、OBS 與 TikTok LIVE Studio。 |
+| 簽章更新與差分 | BLOCKED | 簽章 NSIS 路徑已接入 electron-updater。兩個有效簽章版本、Windows 實機和可用更新來源為實際下載／安裝／差分驗收必要條件。 |
+| TikTok 正式直播 | BLOCKED | 需具備直播資格的測試帳號及有真實角色／送禮的測試場。 |
+| Windows DPAPI | NOT_VERIFIED | 自測區分 Windows Electron 與其他環境。需用 Windows 實際寫入並重啟驗證。 |
 
-1. 免安裝 7-Zip 的純內建/隨包 `.nsis.7z` 解壓器與預先固定之官方可信 SHA-256 常數比對。
-2. `electron-updater` 實際下載／安裝／差分更新呼叫整合（目前 `updater.ts` 完成公開 Releases 查詢、版本比對、通道與直播安全鎖）。
-3. 播放器點擊異常狀態時顯示原因與一鍵修復面板。
-4. 內建自動測試工具（`selftest.ts`）新增 Pear Desktop 正式路徑檢查項目。
-
-## 三、尚需 Windows 實機／外部環境驗證（`NOT_VERIFIED`）
-
-1. 全新 Windows 10/11 環境自動下載啟動 Pear Desktop 與「點歌 想你的夜」／「!sr 周杰倫 晴天」端到端播放。
-2. 連續 20 首歌播放與 Error 101/150 受限曲目實測。
-3. TikTok LIVE Studio／OBS 三通道音訊同時輸出品質。
-4. 真實 TikTok 直播間連線、觀眾身分欄位與真實送禮解鎖。
-5. 正式 Windows EV/OV 程式碼簽章憑證取得與簽章驗證（`codeSigningConfigured: false`）。
-6. 兩組測試版本實機自動升級、blockmap 差分下載量與瘦身後安裝檔實測大小。
-7. Windows DPAPI `safeStorage` 執行期加解密驗證。
+[Windows 實機驗收操作指南](WINDOWS_ACCEPTANCE_CHECKLIST.md)

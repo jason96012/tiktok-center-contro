@@ -213,7 +213,6 @@ export class SongQueue extends EventEmitter {
     }
     next.status = 'loading';
     this.currentId = next.id;
-    this.sortQueue();
     this.persist();
     return next;
   }
@@ -278,6 +277,14 @@ export class SongQueue extends EventEmitter {
     this.items[target] = a;
     this.persist();
     return true;
+  }
+
+  playNext(id: string): boolean {
+    this.load();
+    const item = this.items.find((candidate) => candidate.id === id && candidate.status === 'queued');
+    if (!item) return false;
+    item.priority = Math.max(100, ...this.items.map((candidate) => candidate.priority)) + 1;
+    return this.reorder([id]);
   }
 
   /** 手動排序（圖形化拖曳） */

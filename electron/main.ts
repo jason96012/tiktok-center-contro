@@ -1,3 +1,5 @@
+import { parse as parseYaml } from 'yaml';
+import { updater } from './services/updater.js';
 import { app, BrowserWindow, Tray, Menu, nativeImage, dialog, shell, safeStorage, ipcMain, screen } from 'electron';
 import type { IpcMainInvokeEvent } from 'electron';
 import path from 'node:path';
@@ -238,6 +240,7 @@ function rebuildTrayMenu(): void {
       label: '結束程式',
       click: () => {
         quitting = true;
+    updater.stop();
         shutdown();
         app.quit();
       }
@@ -255,6 +258,26 @@ function showMainWindow(route?: string): void {
 
 async function start(): Promise<void> {
   setDataRoot(app.getPath('userData'));
+
+  updater.setLiveGuard(() => runtime.blocksUpdateRestart());
+  if (app.isPackaged && process.platform === 'win32' && !process.env.PORTABLE_EXECUTABLE_FILE) {
+    const installDir = path.dirname(process.execPath);
+    const metadata = path.join(process.resourcesPath, 'app-update.yml');
+    try {
+      const installed = fs.readdirSync(installDir).some((name) => /^Uninstall .+\.exe$/i.test(name));
+      const config = parseYaml(fs.readFileSync(metadata, 'utf8')) as { publisherName?: unknown };
+      const publisher = Array.isArray(config.publisherName) ? config.publisherName : [config.publisherName];
+      if (installed && publisher.length && publisher.every((name) => typeof name === 'string' && name.trim())) {
+        const { NsisUpdater } = await import('electron-updater');
+        updater.attachBackend(new NsisUpdater({
+          provider: 'github', owner: 'jason96012', repo: 'tiktok-center-contro', private: false
+        }));
+      }
+    } catch (error) {
+      logger.warn('updater', `無法啟用已簽章的 NSIS 更新：${String(error)}`);
+    }
+  }
+  updater.start();
 
   const result = await boot({
     webRoot: resolveWebRoot(path.join(__dirname)),
@@ -316,6 +339,7 @@ if (!app.requestSingleInstanceLock()) {
 
   app.on('before-quit', () => {
     quitting = true;
+    updater.stop();
     if (audioRecoveryTimer) clearTimeout(audioRecoveryTimer);
     shutdown();
   });

@@ -1,3 +1,5 @@
+import type { Song } from '../../shared/types.js';
+
 /**
  * Pear Desktop（pear-devs/pear-desktop, MIT）本機 API 轉接器
  *
@@ -30,7 +32,7 @@ export interface PearPlaybackState {
 }
 
 const DEFAULT_BASE_URL = 'http://127.0.0.1:26538';
-const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1']);
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
 
 function validateLoopbackUrl(raw: string): URL {
   const url = new URL(raw || DEFAULT_BASE_URL);
@@ -45,13 +47,17 @@ function validateLoopbackUrl(raw: string): URL {
 
 export class PearPlayerAdapter {
   private readonly baseUrl: URL;
-  private readonly token?: string;
+  private token?: string;
   private readonly timeoutMs: number;
 
   constructor(config: Partial<PearPlayerConfig> = {}) {
     this.baseUrl = validateLoopbackUrl(config.baseUrl ?? DEFAULT_BASE_URL);
     this.token = config.token?.trim() || undefined;
     this.timeoutMs = config.timeoutMs ?? 5000;
+  }
+
+  setToken(token: string): void {
+    this.token = token;
   }
 
   private async request<T = unknown>(method: string, route: string, body?: unknown): Promise<{ ok: boolean; status: number; data?: T; error?: string }> {
@@ -62,6 +68,7 @@ export class PearPlayerAdapter {
       if (this.token) headers.authorization = `Bearer ${this.token}`;
       const res = await fetch(new URL(route, this.baseUrl), {
         method,
+        redirect: 'error',
         headers,
         body: body !== undefined ? JSON.stringify(body) : undefined,
         signal: controller.signal
@@ -81,9 +88,10 @@ export class PearPlayerAdapter {
 
   async getState(): Promise<PearPlaybackState> {
     const res = await this.request<Record<string, unknown>>('GET', '/api/v1/song');
-    if (!res.ok || !res.data) {
+    if (!res.ok) {
       return { connected: false, isPaused: true, error: res.error ?? '無法連線 Pear Desktop 本機 API' };
     }
+    if (!res.data) return { connected: true, isPaused: true };
     return {
       connected: true,
       isPaused: Boolean(res.data.isPaused),
@@ -112,6 +120,55 @@ export class PearPlayerAdapter {
     if (!clean) return { ok: false, error: '搜尋關鍵字不得為空' };
     const res = await this.request('POST', '/api/v1/search', { query: clean });
     return { ok: res.ok, data: res.data, error: res.error };
+  }
+
+  async searchSongs(query: string): Promise<Song[]> {
+    const result = await this.search(query);
+    if (!result.ok) return [];
+    const songs = new Map<string, Song>();
+    const pending: unknown[] = [result.data];
+    while (pending.length && songs.size < 30) {
+      const entry = pending.pop();
+      if (!entry || typeof entry !== 'object') continue;
+      const node = entry as Record<string, any>;
+      const row = node.musicResponsiveListItemRenderer ?? node.musicTwoRowItemRenderer;
+      if (row) {
+        const runs = row.flexColumns?.[0]?.musicResponsiveListItemFlexColumnRenderer?.text?.runs ?? row.title?.runs;
+        const details = row.flexColumns?.[1]?.musicResponsiveListItemFlexColumnRenderer?.text?.runs ?? row.subtitle?.runs;
+        const id = row.playlistItemData?.videoId ?? row.navigationEndpoint?.watchEndpoint?.videoId
+          ?? runs?.find((run: any) => run.navigationEndpoint?.watchEndpoint)?.navigationEndpoint?.watchEndpoint?.videoId;
+        const title = runs?.map((run: any) => run.text ?? '').join('');
+        if (typeof id === 'string' && /^[\w-]{11}$/.test(id) && title && !songs.has(id)) {
+          const time = [...(details ?? []), ...(row.fixedColumns?.[0]?.musicResponsiveListItemFixedColumnRenderer?.text?.runs ?? [])]
+            .map((run: any) => run.text).find((text: unknown) => typeof text === 'string' && /^\d{1,3}(?::[0-5]\d){1,2}$/.test(text));
+          const thumbnails = row.thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails
+            ?? row.thumbnailRenderer?.musicThumbnailRenderer?.thumbnail?.thumbnails;
+          songs.set(id, {
+            id, videoId: id, title, channelTitle: details?.find((run: any) => run.navigationEndpoint?.browseEndpoint)?.text
+              ?? details?.[0]?.text ?? '',
+            durationSec: time ? time.split(':').reduce((seconds: number, part: string) => seconds * 60 + Number(part), 0) : 0,
+            thumbnailUrl: thumbnails?.[0]?.url ?? '', source: 'search', addedAt: Date.now()
+          });
+        }
+      }
+      for (const value of Object.values(node).reverse()) pending.push(value);
+    }
+    return [...songs.values()];
+  }
+
+  async selectVideo(videoId: string, signal: AbortSignal): Promise<boolean> {
+    if (!await this.pause() || !await this.clearQueue() || signal.aborted) return false;
+    if (!await this.enqueueVideo(videoId)) return false;
+    for (let attempt = 0; attempt < 10 && !signal.aborted; attempt++) {
+      const { data } = await this.request<{ items?: Array<Record<string, any>> }>('GET', '/api/v1/queue');
+      if (!data?.items && attempt > 1) return false;
+      const index = data?.items?.findIndex((item) =>
+        (item.playlistPanelVideoRenderer ?? item.playlistPanelVideoWrapperRenderer?.primaryRenderer?.playlistPanelVideoRenderer)?.videoId === videoId) ?? -1;
+      if (signal.aborted) return false;
+      if (index >= 0) return (await this.request('PATCH', '/api/v1/queue', { index })).ok;
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+    return false;
   }
 
   async next(): Promise<boolean> {

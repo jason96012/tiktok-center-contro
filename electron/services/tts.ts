@@ -59,8 +59,6 @@ export interface TtsOptions {
   maxQueueLength: number;
 }
 
-const MAX_UTTERANCE_MS = 45_000;
-
 export class TtsService extends EventEmitter {
   private queue: Utterance[] = [];
   private recent = new Map<string, number>();
@@ -112,13 +110,6 @@ export class TtsService extends EventEmitter {
       }
     }
 
-    if (this.queue.length >= options.maxQueueLength) {
-      // 佇列過長時，系統訊息優先被丟棄，避免洗版讓語音落後
-      const dropIndex = this.queue.findIndex((u) => u.kind === 'comment');
-      if (dropIndex >= 0) this.queue.splice(dropIndex, 1);
-      else return null;
-    }
-
     const utterance: Utterance = {
       id: `u-${now.toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
       seq: this.nextSeq++,
@@ -136,9 +127,6 @@ export class TtsService extends EventEmitter {
   }
 
   next(): Utterance | null {
-    const now = Date.now();
-    // 自動清理逾時語音（避免卡在佇列裡讓直播語音延遲累積）
-    this.queue = this.queue.filter((u) => now - u.createdAt < MAX_UTTERANCE_MS);
     const next = this.queue.shift() ?? null;
     if (next) this.emit('dequeued', next);
     return next;

@@ -93,6 +93,8 @@ class SettingsService extends EventEmitter {
     if (!engines.includes(s.tts.engine)) s.tts.engine = 'edge';
 
     // 音訊
+    for (const key of ['musicEnabled', 'voiceEnabled', 'effectEnabled'] as const) s.audio[key] = s.audio[key] !== false;
+    for (const key of ['musicMuted', 'voiceMuted', 'effectMuted'] as const) s.audio[key] = s.audio[key] === true;
     for (const key of ['masterVolume', 'musicVolume', 'voiceVolume', 'effectVolume', 'duckPercent'] as const) {
       s.audio[key] = clamp(s.audio[key], 0, 100, d.audio[key]);
     }

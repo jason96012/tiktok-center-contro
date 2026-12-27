@@ -27,7 +27,7 @@ export interface ParsedCommand {
 
 export function parseCommand(comment: string): ParsedCommand {
   const text = comment.trim().replace(/^[!！/／]+/, '').trim();
-  if (/^點歌(?=$|[\s，,。！!？?])/.test(text)) return { kind: 'request', argument: text.replace(/^點歌[\s，,]*/, '').trim() };
+  if (/^(?:點歌|sr)(?=$|[\s，,。！!？?])/i.test(text)) return { kind: 'request', argument: text.replace(/^(?:點歌|sr)[\s，,]*/i, '').trim() };
   if (/^(歌單|點歌清單|待播清單)(?=$|[\s，,。！!？?])/.test(text)) return { kind: 'list', argument: '' };
   if (/^(現在播放|正在播放|目前歌曲|nowplaying)(?=$|[\s，,。！!？?])/i.test(text)) return { kind: 'now', argument: '' };
   if (/^取消點歌(?=$|[\s，,。！!？?])/.test(text)) return { kind: 'cancel', argument: '' };

@@ -5,7 +5,7 @@
 export { bus, makeEventId } from './services/bus.js';
 export { SongQueue } from './services/queue.js';
 export { AnimationEngine, builtinForTrigger } from './services/animations.js';
-export { TtsService } from './services/tts.js';
+export { TtsService, tts } from './services/tts.js';
 export { AudioRouter } from './services/audio.js';
 export { handleCommentCommand, parseCommand, shouldReadAloud } from './services/commands.js';
 export { readJson, writeJsonAtomic, deepMerge, backupList, injectStoreFault, clearStoreFault } from './services/store.js';
@@ -20,3 +20,6 @@ export { createDefaultSettings, SETTINGS_SCHEMA_VERSION } from '../shared/defaul
 export { TikTokConnectorAdapter } from './adapters/tiktok-connector.js';
 export { runtime } from './services/runtime.js';
 export { SongPermissionEngine } from './services/song-permissions.js';
+
+export { PearPlayerAdapter } from './services/pear-player.js';
+export { UpdateManager } from './services/updater.js';

@@ -40,6 +40,8 @@ export default function UpdatesPage(): JSX.Element {
 
   useEffect(() => {
     load();
+    const timer = window.setInterval(load, 1500);
+    return () => window.clearInterval(timer);
   }, []);
 
   const check = () => {
@@ -66,6 +68,20 @@ export default function UpdatesPage(): JSX.Element {
       .catch((err) => setMsg(`檢查失敗：${err instanceof Error ? err.message : String(err)}`));
   };
 
+  const applyUpdate = async (action: 'download' | 'install'): Promise<void> => {
+    setBusy(true);
+    setMsg('');
+    try {
+      const result = await apiPost<{ state: UpdateState; reason?: string }>(`/api/updater/${action}`, {});
+      setState(result.state);
+      if (result.reason) setMsg(result.reason);
+    } catch (error) {
+      setMsg(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <div className="space-y-4">
       <div>
@@ -79,10 +95,14 @@ export default function UpdatesPage(): JSX.Element {
             <div>
               <div>目前版本：<strong>v{state.currentVersion}</strong></div>
               <div>最新版本：<strong>{state.latestVersion ? `v${state.latestVersion}` : '尚未檢查'}</strong></div>
-              <div className="text-xs text-muted">狀態：{PHASE_LABEL[state.phase] ?? state.phase}</div>
+              <div className="text-xs text-muted">狀態：{PHASE_LABEL[state.phase] ?? state.phase}{state.phase === 'downloading' ? ` ${Math.floor(state.percent)}%` : ''}</div>
             </div>
             <div className="flex gap-2">
               <Button disabled={busy} onClick={check}>{busy ? '檢查中…' : '立即檢查更新'}</Button>
+              {state.codeSigningConfigured && state.phase === 'available' &&
+                <Button disabled={busy} onClick={() => void applyUpdate('download')}>下載更新</Button>}
+              {state.phase === 'downloaded' &&
+                <Button disabled={busy} onClick={() => void applyUpdate('install')}>重新啟動並安裝</Button>}
               <Button variant="ghost" onClick={restartCheck}>檢查是否可重啟安裝</Button>
             </div>
           </div>

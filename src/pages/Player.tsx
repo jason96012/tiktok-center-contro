@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { parseYouTubeUrl } from '../../shared/sanitize.js';
 import { useStore } from '../lib/store.js';
-import { apiPost, uploadAsset } from '../lib/api.js';
+import { apiGet, apiPost, uploadAsset } from '../lib/api.js';
 import { Button, Card, EmptyState, formatDuration, PageHeader, ProgressBar, Slider, Stat, Tag } from '../components/ui.js';
 
 export default function PlayerPage(): JSX.Element {
@@ -34,11 +34,8 @@ export default function PlayerPage(): JSX.Element {
 
   const refreshPear = async (): Promise<void> => {
     try {
-      const res = await fetch('/api/pear/status', { credentials: 'same-origin' });
-      if (res.ok) {
-        const data = (await res.json()) as { status?: { available: boolean; running: boolean; connected: boolean; lastError?: string } };
-        if (data.status) setPearInfo(data.status);
-      }
+      const data = await apiGet<{ status?: NonNullable<typeof pearInfo> }>('/api/pear/status');
+      if (data.status) setPearInfo(data.status);
     } catch {
       // ignore
     }
@@ -69,27 +66,8 @@ export default function PlayerPage(): JSX.Element {
         setSearchError(res.error || res.errorCode || '搜尋失敗，請確認 Pear Desktop 已啟動或稍後再試');
         return;
       }
-      if (Array.isArray(res.songs) && res.songs.length > 0) {
-        setSearchResults(res.songs);
-        return;
-      }
-      const rawList = Array.isArray(res.data)
-        ? res.data
-        : ((res.data as { items?: unknown[]; results?: unknown[] } | undefined)?.items
-          ?? (res.data as { results?: unknown[] } | undefined)?.results
-          ?? []);
-      const mapped = rawList
-        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
-        .map((rec) => ({
-          videoId: typeof rec.videoId === 'string' ? rec.videoId : '',
-          title: typeof rec.title === 'string' ? rec.title : q,
-          channelTitle: typeof rec.artist === 'string' ? rec.artist : (typeof rec.author === 'string' ? rec.author : 'Pear Desktop'),
-          durationSec: typeof rec.durationSec === 'number' ? rec.durationSec : (typeof rec.duration === 'number' ? rec.duration : undefined),
-          thumbnailUrl: typeof rec.thumbnail === 'string' ? rec.thumbnail : undefined
-        }))
-        .filter((s) => /^[A-Za-z0-9_-]{11}$/.test(s.videoId));
-      setSearchResults(mapped);
-      if (mapped.length === 0) setSearchError('找不到符合的歌曲，請換個關鍵字再試');
+      setSearchResults(res.songs ?? []);
+      if (!res.songs?.length) setSearchError('找不到符合的歌曲，請換個關鍵字再試');
     } catch (err) {
       setSearchError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -97,9 +75,14 @@ export default function PlayerPage(): JSX.Element {
     }
   };
 
-  const addSearchedSong = async (videoId: string, title: string): Promise<void> => {
-    const res = await apiPost<{ ok: boolean; message?: string }>('/api/queue/add', { videoId });
-    toast({ kind: res.ok ? 'ok' : 'warn', title: res.ok ? `已加入佇列：${title}` : '無法加入', detail: res.message });
+  const addSearchedSong = async (selection: typeof searchResults[number], mode: 'now' | 'next' | 'queue') => {
+    try {
+      const result = await apiPost<{ ok: boolean; message?: string }>('/api/queue/add', { selection, mode });
+      toast({ kind: result.ok ? 'ok' : 'warn', title: result.ok ? selection.title : '無法加入歌曲', detail: result.message });
+      if (result.ok) await useStore.getState().refresh();
+    } catch (error) {
+      toast({ kind: 'error', title: '無法加入歌曲', detail: String(error) });
+    }
   };
 
   const item = nowPlaying?.item;
@@ -160,13 +143,13 @@ export default function PlayerPage(): JSX.Element {
                   </div>
                 </div>
                 <div className="flex flex-wrap gap-1.5">
-                  <Button size="sm" onClick={() => void apiPost('/api/queue/add', { videoId: song.videoId, priority: true }).then(() => apiPost('/api/queue/skip', {})).then(() => toast({ kind: 'ok', title: `立即播放：${song.title}` }))}>
+                  <Button size="sm" onClick={() => void addSearchedSong(song, 'now')}>
                     立即播放
                   </Button>
-                  <Button size="sm" variant="ghost" onClick={() => void apiPost('/api/queue/add', { videoId: song.videoId, priority: true }).then(() => toast({ kind: 'ok', title: `已設為下一首：${song.title}` }))}>
+                  <Button size="sm" variant="ghost" onClick={() => void addSearchedSong(song, 'next')}>
                     下一首
                   </Button>
-                  <Button size="sm" variant="ghost" onClick={() => void addSearchedSong(song.videoId, song.title)}>
+                  <Button size="sm" variant="ghost" onClick={() => void addSearchedSong(song, 'queue')}>
                     加入佇列
                   </Button>
                 </div>

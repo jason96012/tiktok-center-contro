@@ -1,4 +1,4 @@
-import type { EffectGroup } from '../../shared/types.js';
+import type { EffectGroup, TtsEngine, Song } from '../../shared/types.js';
 import { traceTikTok } from './tiktok-trace.js';
 import http from 'node:http';
 import fs from 'node:fs';
@@ -144,6 +144,10 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
       role === 'ui' ? isApiToken(wsToken) : role === 'overlay' ? isOverlayToken(wsToken) : isAudioToken(wsToken);
     if (!allowed) {
       logger.warn('server', `WebSocket 權杖權限不足（role=${role}），已拒絕`);
+      socket.destroy();
+      return;
+    }
+    if (role === 'audio' && [...clients].some((client) => client.role === 'audio' && client.socket.readyState === 1)) {
       socket.destroy();
       return;
     }
@@ -682,6 +686,15 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
           json(200, { ok: true, state });
           return;
         }
+        case '/api/updater/download': {
+          json(200, { state: await updater.downloadUpdate() });
+          return;
+        }
+        case '/api/updater/install': {
+          const result = updater.installUpdateNow();
+          json(result.ok ? 200 : 409, { ...result, state: updater.getState() });
+          return;
+        }
         case '/api/updater/restart-check': {
           json(200, { ok: true, ...updater.canRestartToInstall(), state: updater.getState() });
           return;
@@ -699,11 +712,9 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
             return;
           }
           if (pearManager.status().connected) {
-            const pearRes = await pearManager.adapter.search(query);
-            if (pearRes.ok && pearRes.data) {
-              json(200, { ok: true, source: 'pear', data: pearRes.data });
-              return;
-            }
+            const songs = await pearManager.adapter.searchSongs(query);
+            json(200, { ok: true, source: 'pear', songs });
+            return;
           }
           const ytRes = await youtube.search(query, settings.get().youtube.searchCacheTtlHours);
           json(200, { ok: ytRes.ok, source: 'youtube', songs: ytRes.ok ? ytRes.songs : [], errorCode: ytRes.ok ? undefined : ytRes.errorCode });
@@ -741,12 +752,14 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
           return;
         }
         case '/api/queue/add': {
-          const { query, url: videoUrl, assetId, uniqueId, nickname } = body as {
+          const { query, url: videoUrl, assetId, uniqueId, nickname, mode, selection } = body as {
             query?: string;
             url?: string;
             assetId?: string;
             uniqueId?: string;
             nickname?: string;
+            mode?: 'now' | 'next' | 'queue';
+            selection?: Pick<Song, 'videoId' | 'title' | 'channelTitle' | 'durationSec' | 'thumbnailUrl'>;
           };
           let songs: Awaited<ReturnType<typeof youtube.search>>['songs'] = [];
           if (assetId) {
@@ -769,6 +782,15 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
                 addedAt: Date.now()
               } as unknown as Awaited<ReturnType<typeof youtube.search>>['songs'][number]
             ];
+          } else if (selection && typeof selection.videoId === 'string' && /^[\w-]{11}$/.test(selection.videoId)) {
+            songs = [{
+              id: selection.videoId, videoId: selection.videoId,
+              title: sanitizeText(selection.title, 200) || selection.videoId,
+              channelTitle: sanitizeText(selection.channelTitle, 100),
+              durationSec: Number.isFinite(selection.durationSec) ? Math.max(0, selection.durationSec) : 0,
+              thumbnailUrl: typeof selection.thumbnailUrl === 'string' && /^https:\/\//i.test(selection.thumbnailUrl) ? selection.thumbnailUrl : '',
+              source: 'search', addedAt: Date.now()
+            }];
           } else if (videoUrl || query) {
             const input = videoUrl || query || '';
             const parsed = parseYouTubeUrl(input);
@@ -777,7 +799,8 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
               if (song) songs = [song];
             } else if (!videoUrl && parsed.kind !== 'playlist' && !/^https?:\/\//i.test(input.trim())) {
               const preferences = settings.get().youtube;
-              if (preferences.searchSource === 'auto') {
+              if (pearManager.status().connected) songs = await pearManager.adapter.searchSongs(input);
+              if (!songs.length && preferences.searchSource === 'auto') {
                 const result = await youtube.search(input, preferences.searchCacheTtlHours);
                 songs = result.songs;
               }
@@ -806,7 +829,7 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
                 : undefined
             },
             {
-              autoApprove: s.youtube.autoApprove,
+              autoApprove: selection && !uniqueId ? true : s.youtube.autoApprove,
               vipPriority: s.youtube.vipPriority,
               maxPerUser: s.youtube.maxPerUser,
               maxDurationSec: s.youtube.maxDurationSec,
@@ -818,15 +841,20 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
               isBlacklisted: (id) => settings.isBlacklisted(id)
             }
           );
-          if (result.ok && !songQueue.current() && runtime.isRunning()) runtime.playNext();
-          // 手動加歌後若目前沒有播放中歌曲，立即開始播放
-          if (result.ok && !runtime.nowPlayingState().item) runtime.playNext();
+          if (result.ok && !result.needsApproval) {
+            if (mode === 'now' || mode === 'next') songQueue.playNext(result.item.id);
+            if (mode === 'now' && runtime.nowPlayingState().item) runtime.skipCurrent('主播立即播放');
+            else if (!runtime.nowPlayingState().item) runtime.playNext();
+          }
           json(200, { ok: result.ok, message: result.ok ? result.message : result.reason, queue: songQueue.snapshot() });
           return;
         }
         case '/api/queue/remove': {
           const id = String((body as { id?: string })?.id ?? '');
-          json(200, { ok: songQueue.remove(id), queue: songQueue.snapshot() });
+          if (id && runtime.nowPlayingState().item?.id === id) {
+            runtime.skipCurrent('主播移除目前歌曲');
+            json(200, { ok: true, queue: songQueue.snapshot() });
+          } else json(200, { ok: songQueue.remove(id), queue: songQueue.snapshot() });
           return;
         }
         case '/api/queue/approve': {
@@ -861,27 +889,12 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
         }
         case '/api/tts/preview': {
           const { engine, voiceId, text } = body as { engine?: string; voiceId?: string; text?: string };
-          const s = settings.get();
-          const result = await tts.synthesize(sanitizeText(text ?? '你好，這是語音試聽', 120), {
-            engine: (engine as never) ?? s.tts.engine,
-            voiceId: voiceId ?? s.tts.voiceId,
-            rate: s.tts.rate,
-            pitch: s.tts.pitch,
-            volume: s.tts.volume,
-            fallbackChain: s.tts.fallbackChain,
-            maxQueueLength: 5
+          const id = runtime.speak(sanitizeText(text ?? '你好，這是語音試聽', 120), 'test', {}, {
+            ...(typeof engine === 'string' && ['edge', 'google', 'azure', 'windows', 'webspeech'].includes(engine)
+              ? { engine: engine as TtsEngine } : {}),
+            ...(typeof voiceId === 'string' ? { voiceId } : {})
           });
-          broadcast('audio', 'voice.play', {
-            id: `preview-${Date.now()}`,
-            text: sanitizeText(text ?? '你好，這是語音試聽', 120),
-            audioBase64: result.audioBase64,
-            mime: result.mime,
-            engine: result.engine,
-            rate: s.tts.rate,
-            pitch: s.tts.pitch,
-            volume: s.tts.volume
-          });
-          json(200, { ok: result.ok, engine: result.engine, errorCode: result.errorCode });
+          json(200, { ok: Boolean(id), id });
           return;
         }
         case '/api/animation/trigger': {

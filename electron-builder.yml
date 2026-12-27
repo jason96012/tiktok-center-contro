@@ -32,6 +32,11 @@ asar: true
 compression: normal
 
 win:
+  extraResources:
+    - from: node_modules/7zip-bin/win/x64/7za.exe
+      to: pear-tools/7za.exe
+    - from: node_modules/7zip-bin/LICENSE.txt
+      to: pear-tools/LICENSE.txt
   icon: build/icon.ico
   target:
     - target: nsis
@@ -60,7 +65,7 @@ nsis:
     - zh_TW
   multiLanguageInstaller: false
   include: build/installer.nsh
-  differentialPackage: false
+  differentialPackage: true
 
 portable:
   artifactName: "TikTokLiveAssistant-Portable-${version}.${ext}"

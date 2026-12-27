@@ -14,7 +14,7 @@ import { obs } from './obs.js';
 import { logger } from './logger.js';
 import { pearManager } from './pear-manager.js';
 import { songPermissions } from './song-permissions.js';
-import { COMMAND_HELP, handleCommentCommand, shouldReadAloud } from './commands.js';
+import { COMMAND_HELP, handleCommentCommand, parseCommand, shouldReadAloud } from './commands.js';
 import { sanitizeNickname, sanitizeText, sanitizeUniqueId } from '../../shared/sanitize.js';
 import type { ServiceHealthDetail } from '../../shared/types.js';
 import type {
@@ -65,10 +65,17 @@ export class Runtime extends EventEmitter {
   private poolCursor = 0;
   private unsubscribers: Array<() => void> = [];
   private musicDuckReason = 'music';
-  private duckSafetyTimer: NodeJS.Timeout | null = null;
+  private eventDispatch = Promise.resolve();
+  private voiceOptions = new Map<string, TtsOptions>();
+  private activeVoiceId?: string;
+  private voiceTimeout?: NodeJS.Timeout;
+  private voiceGeneration = 0;
   private audioHostConnected = false;
   private musicStalledSince = 0;
   private musicRequestId = '';
+  private pearPlayback?: AbortController;
+  private pearTransition: Promise<void> = Promise.resolve();
+  private pearStopping?: Promise<void>;
   private musicWaitingSince = 0;
   private triedCandidates = new Set<string>();
   private lastYoutubeError = '';
@@ -96,7 +103,7 @@ export class Runtime extends EventEmitter {
         this.emitMessage({ target: 'ui', type: 'animation.preview', data: animation });
       }
       const profile = settings.get().effects[animation.trigger as EffectGroup];
-      if (dispatch.soundUrl && profile?.sound !== false && profile?.soundAsset !== 'none') {
+      if (settings.get().audio.effectEnabled !== false && dispatch.soundUrl && profile?.sound !== false && profile?.soundAsset !== 'none') {
         this.emitMessage({ target: 'audio', type: 'effect.play', data: {
           id: animation.id, group: animation.trigger, test: animation.test, url: dispatch.soundUrl,
           volume: profile?.volume ?? animation.volume, maxSeconds: profile?.maxSeconds ?? dispatch.soundSeconds
@@ -109,6 +116,7 @@ export class Runtime extends EventEmitter {
       this.pushStatus();
     });
     settings.on('changed', (next: AppSettings) => {
+      audioRouter.apply(next.audio);
       const groups = Object.entries(next.effects).filter(([, profile]) => !profile.sound || profile.soundAsset === 'none').map(([group]) => group);
       if (groups.length) this.emitMessage({ target: 'audio', type: 'effect.stop', data: { groups } });
     });
@@ -118,6 +126,7 @@ export class Runtime extends EventEmitter {
      * 少了這段，朗讀時音樂就不會變小聲（這正是先前缺的一環）。
      */
     audioRouter.on('mix', (mix: unknown) => {
+      if (this.pearPlayback && this.nowPlaying.status !== 'loading') void pearManager.adapter.setVolume(this.pearVolume());
       this.emitMessage({ target: 'audio', type: 'mix', data: mix });
       this.emitMessage({ target: 'ui', type: 'mix', data: mix });
     });
@@ -139,7 +148,7 @@ export class Runtime extends EventEmitter {
     this.running = true;
     this.wireEvents();
     audioRouter.apply(s.audio);
-    void pearManager.start();
+    if (s.youtube.enabled) void pearManager.start();
 
     // TikTok 連線
     if (s.tiktok.enabled) {
@@ -205,8 +214,12 @@ export class Runtime extends EventEmitter {
     }
     this.adapter = null;
     animations.clearAll();
-    pearManager.stop();
+    this.stopPearPlayback();
+    this.voiceGeneration += 1;
+    this.voiceOptions.clear();
     tts.clearQueue();
+    this.emitMessage({ target: 'audio', type: 'voice.stop' });
+    this.finishVoice();
     audioRouter.resetDucking();
     await obs.disconnect();
     this.emitMessage({ target: 'audio', type: 'music.stop' });
@@ -226,16 +239,18 @@ export class Runtime extends EventEmitter {
     this.audioHostConnected = connected;
     logger.info('runtime', `音訊主機${connected ? '已連線' : '已斷線'}`);
     if (connected) {
+      void this.dispatchVoice();
       this.musicStalledSince = 0;
       this.emitMessage({ target: 'audio', type: 'mix', data: audioRouter.mix() });
       const { item, status, positionSec } = this.nowPlaying;
-      if (item && (status === 'loading' || status === 'playing')) {
+      if (item && !this.pearPlayback && (status === 'loading' || status === 'playing')) {
         this.sendMusicToHost(item, positionSec);
       }
     } else {
       audioRouter.unduck('voice');
       for (const reason of audioRouter.activeDucks()) if (reason.startsWith('effect:')) audioRouter.unduck(reason);
-      tts.setSpeaking(false);
+      if (this.activeVoiceId) this.markVoiceFailed('audio-host-disconnected');
+      this.finishVoice();
     }
     this.pushStatus();
   }
@@ -261,6 +276,7 @@ export class Runtime extends EventEmitter {
 
   /** Watchdog 呼叫：播放器沒有回應時自動跳過，避免整個歌單卡住 */
   recoverStalledPlayback(): boolean {
+    if (this.pearPlayback) return false;
     if (!this.nowPlaying.item) {
       this.musicStalledSince = 0;
       return false;
@@ -301,7 +317,10 @@ export class Runtime extends EventEmitter {
   private wireEvents(): void {
     this.unsubscribers.push(
       bus.onEvent((event) => {
-        void this.handleEvent(event);
+        const generation = this.voiceGeneration;
+        this.eventDispatch = this.eventDispatch.then(async () => {
+          if (this.running && generation === this.voiceGeneration) await this.handleEvent(event);
+        }).catch((error) => logger.warn('runtime', `直播事件處理失敗：${String(error)}`));
       })
     );
   }
@@ -385,14 +404,31 @@ export class Runtime extends EventEmitter {
     const comment = sanitizeText(event.comment ?? '', 500);
     if (!comment) return;
 
-    const permCmd = songPermissions.parseConfiguredCommand(comment);
+    const legacy = parseCommand(comment);
+    const legacyActions = {
+      request: 'request', skip: 'skip', list: 'query_queue', now: 'query_song', cancel: 'cancel_own'
+    } as const;
+    const permCmd = songPermissions.parseConfiguredCommand(comment)
+      ?? (legacy.kind === 'none' ? null : { action: legacyActions[legacy.kind], argument: legacy.argument });
+    let queueMode: 'priority' | 'insert_now' | undefined;
+    let commandComment = comment;
     if (permCmd && event.viewer) {
+      const configured = songPermissions.getSettings().commands.find((entry) => entry.action === permCmd.action);
+      if (configured?.enabled === false) return;
+      const cooldown = songPermissions.checkCommandCooldown(event.viewer.uniqueId, permCmd.action);
+      if (!cooldown.ok) {
+        this.notify('點歌', `請於 ${cooldown.waitSec} 秒後重試`);
+        return;
+      }
       const decision = songPermissions.checkPermission(
         {
           uniqueId: event.viewer.uniqueId,
           nickname: event.viewer.nickname,
           isVip: event.viewer.isVip || settings.isVip(event.viewer.uniqueId),
-          isModerator: settings.isAdmin(event.viewer.uniqueId)
+          isModerator: event.viewer.isModerator || settings.isAdmin(event.viewer.uniqueId),
+          isSubscriber: event.viewer.isSubscriber,
+          isFollower: event.viewer.isFollower,
+          isHost: Boolean(s.tiktok.username) && sanitizeUniqueId(s.tiktok.username) === sanitizeUniqueId(event.viewer.uniqueId)
         },
         permCmd.action,
         { consumeGrant: true, recordAudit: true }
@@ -401,8 +437,46 @@ export class Runtime extends EventEmitter {
         this.notify('權限拒絕', `${event.viewer.nickname}：${decision.reason}`);
         return;
       }
+      const reply = (text: string) => {
+        this.speak(text, 'system');
+        this.notify('指令回應', text);
+      };
+      switch (permCmd.action) {
+        case 'request':
+        case 'priority':
+        case 'insert_now':
+          if (permCmd.action !== 'request') queueMode = permCmd.action;
+          commandComment = `點歌 ${permCmd.argument}`;
+          break;
+        case 'cancel_own': {
+          const removed = songQueue.cancelByUser(event.viewer.uniqueId);
+          reply(removed ? `已取消：${removed.title}` : '目前沒有可取消的點歌');
+          return;
+        }
+        case 'remove_other': {
+          const target = songQueue.snapshot().items.find((item) =>
+            item.status === 'queued' && (item.id === permCmd.argument || item.videoId === permCmd.argument));
+          reply(target && songQueue.remove(target.id) ? `已移除：${target.title}` : '找不到可移除的待播歌曲');
+          return;
+        }
+        case 'query_song':
+          commandComment = '現在播放';
+          break;
+        case 'query_queue':
+          commandComment = '歌單';
+          break;
+        case 'query_wait': {
+          const waiting = songQueue.snapshot().items.filter((item) => item.status === 'queued');
+          const ahead = waiting.findIndex((item) => item.requestedBy?.uniqueId === event.viewer?.uniqueId);
+          const remaining = Math.max(0, this.nowPlaying.durationSec - this.nowPlaying.positionSec);
+          const seconds = waiting.slice(0, Math.max(0, ahead)).reduce((sum, item) => sum + item.durationSec, remaining);
+          reply(ahead < 0 ? '目前沒有你的待播歌曲' : `前方有 ${ahead} 首待播，預估等待 ${Math.ceil(seconds / 60)} 分鐘`);
+          return;
+        }
+      }
       if (permCmd.action === 'vote_skip') {
-        const vote = songPermissions.castVoteSkip(event.viewer.uniqueId, this.nowPlaying.item?.id ?? 'none');
+        if (!this.nowPlaying.item) { reply('目前沒有可投票跳過的歌曲'); return; }
+        const vote = songPermissions.castVoteSkip(event.viewer.uniqueId, this.nowPlaying.item.id);
         this.notify('投票跳歌', vote.reason);
         if (vote.reached) this.skipCurrent('投票跳歌達標');
         return;
@@ -432,35 +506,11 @@ export class Runtime extends EventEmitter {
     }
 
     let replied = false;
-    const handled = await handleCommentCommand(event, {
+    const handled = await handleCommentCommand({ ...event, comment: commandComment }, {
       searchSongs: async (query) => {
         if (pearManager.status().connected) {
-          const pearRes = await pearManager.adapter.search(query);
-          if (pearRes.ok && pearRes.data) {
-            const rawList = Array.isArray(pearRes.data)
-              ? pearRes.data
-              : (pearRes.data as { items?: unknown[]; results?: unknown[] }).items
-                ?? (pearRes.data as { results?: unknown[] }).results
-                ?? [];
-            const songs: Song[] = [];
-            for (const entry of rawList) {
-              if (!entry || typeof entry !== 'object') continue;
-              const rec = entry as Record<string, unknown>;
-              const videoId = typeof rec.videoId === 'string' ? rec.videoId : '';
-              if (!/^[A-Za-z0-9_-]{11}$/.test(videoId)) continue;
-              songs.push({
-                id: videoId,
-                videoId,
-                title: typeof rec.title === 'string' ? rec.title : query,
-                channelTitle: typeof rec.artist === 'string' ? rec.artist : (typeof rec.author === 'string' ? rec.author : 'Pear Desktop'),
-                durationSec: typeof rec.durationSec === 'number' ? rec.durationSec : (typeof rec.duration === 'number' ? rec.duration : 240),
-                thumbnailUrl: typeof rec.thumbnail === 'string' ? rec.thumbnail : '',
-                source: 'search',
-                addedAt: Date.now()
-              });
-            }
-            if (songs.length > 0) return songs;
-          }
+          const songs = await pearManager.adapter.searchSongs(query);
+          if (songs.length) return songs;
         }
         if (s.youtube.searchSource === 'manual') return [];
         const result = await youtube.search(query, s.youtube.searchCacheTtlHours);
@@ -495,6 +545,10 @@ export class Runtime extends EventEmitter {
           this.emitMessage({ target: 'ui', type: 'queue.pending', data: result.item });
         }
         if (!result.ok) return { ok: false, message: result.reason };
+        if (queueMode && !result.needsApproval) {
+          songQueue.playNext(result.item.id);
+          if (queueMode === 'insert_now' && this.nowPlaying.item) this.skipCurrent('即時插播');
+        }
         return { ok: true, message: result.message, needsApproval: result.needsApproval };
       },
       listQueue: (limit) =>
@@ -589,43 +643,58 @@ export class Runtime extends EventEmitter {
     });
   }
 
-  /** 送出朗讀請求（含合成與備援），音訊主機負責實際播放 */
-  speak(text: string, kind: 'comment' | 'welcome' | 'gift' | 'follow' | 'system' | 'test', meta: { priority?: number; viewerUniqueId?: string } = {}): void {
+  /** 每次只交付一則已合成語音，直到收到同一則語音的完成回報。 */
+  speak(text: string, kind: 'comment' | 'welcome' | 'gift' | 'follow' | 'system' | 'test',
+    meta: { priority?: number; viewerUniqueId?: string } = {}, overrides: Partial<TtsOptions> = {}): string | undefined {
     const s = settings.get();
-    if (!s.tts.enabled && kind !== 'test') return;
-    const utterance = tts.enqueue(text, kind, this.ttsOptions(s), meta);
+    if ((!s.tts.enabled || s.audio.voiceEnabled === false) && kind !== 'test') return;
+    const options = { ...this.ttsOptions(s), ...overrides };
+    const utterance = tts.enqueue(text, kind, options, meta);
     if (!utterance) return;
+    this.voiceOptions.set(utterance.id, options);
+    void this.dispatchVoice();
+    return utterance.id;
+  }
 
-    void (async () => {
-      const result = await tts.synthesize(utterance.text, this.ttsOptions(s));
-      if (!result.ok) {
-        logger.warn('tts', `語音合成失敗（${result.errorCode ?? 'unknown'}）`);
-        return;
-      }
+  private async dispatchVoice(): Promise<void> {
+    if (!this.audioHostConnected || this.activeVoiceId) return;
+    const utterance = tts.next();
+    if (!utterance) return;
+    const { id, text, seq } = utterance;
+    const options = this.voiceOptions.get(id) ?? this.ttsOptions(settings.get());
+    this.voiceOptions.delete(id);
+    this.activeVoiceId = id;
+    try {
+      const result = await tts.synthesize(text, options);
+      if (this.activeVoiceId !== id) return;
+      if (!result.ok) throw new Error(result.errorCode ?? '合成失敗');
+      this.voiceTimeout = setTimeout(() => {
+        this.emitMessage({ target: 'audio', type: 'voice.stop' });
+        this.markVoiceFailed('voice-timeout');
+        logger.warn('tts', `語音播放逾時（序號 ${seq}）`);
+        this.finishVoice();
+      }, 120_000);
       this.emitMessage({
         target: 'audio',
         type: 'voice.play',
-        data: {
-          id: utterance.id,
-          text: utterance.text,
-          audioBase64: result.audioBase64,
-          mime: result.mime,
-          engine: result.engine,
-          rate: s.tts.rate,
-          pitch: s.tts.pitch,
-          volume: s.tts.volume
-        }
+        data: { id, seq, text, audioBase64: result.audioBase64, mime: result.mime, engine: result.engine,
+          rate: options.rate, pitch: options.pitch, volume: options.volume }
       });
+    } catch (error) {
+      if (this.activeVoiceId !== id) return;
+      this.markVoiceFailed(String(error));
+      logger.warn('tts', `語音合成失敗（序號 ${seq}）：${String(error)}`);
+      this.finishVoice();
+    }
+  }
 
-      // 送出即閃避：不能依賴音訊主機回報（回報可能延遲或遺失），
-      // 並設定安全上限，確保任何情況下音樂都會恢復，不會永遠很小聲。
-      audioRouter.duck('voice');
-      if (this.duckSafetyTimer) clearTimeout(this.duckSafetyTimer);
-      this.duckSafetyTimer = setTimeout(() => {
-        this.duckSafetyTimer = null;
-        if (!tts.stats().speaking) audioRouter.unduck('voice');
-      }, 60_000);
-    })();
+  private finishVoice(): void {
+    if (this.voiceTimeout) clearTimeout(this.voiceTimeout);
+    this.voiceTimeout = undefined;
+    this.activeVoiceId = undefined;
+    audioRouter.unduck('voice');
+    tts.setSpeaking(false);
+    void this.dispatchVoice();
   }
 
   /* ---------------------------- 音樂控制 ---------------------------- */
@@ -680,27 +749,102 @@ export class Runtime extends EventEmitter {
     this.musicWaitingSince = 0;
     this.musicStalledSince = Date.now();
     this.triedCandidates.add(item.videoId);
-    if (!item.assetId && pearManager.status().connected) {
-      // 互斥播放：先停止舊播放器，再僅交由 Pear Desktop 播放，避免雙重播放
-      this.emitMessage({ target: 'audio', type: 'music.stop' });
-      void (async () => {
-        await pearManager.adapter.setVolume(volume);
-        const enqueued = await pearManager.adapter.enqueueVideo(item.videoId, 'INSERT_AFTER_CURRENT_VIDEO');
-        if (enqueued) await pearManager.adapter.play();
-      })();
+    this.stopPearPlayback();
+    const playInAudioHost = () => {
+      if (requestId !== this.musicRequestId || this.nowPlaying.item?.id !== item.id) return;
+      this.emitMessage({
+        target: 'audio',
+        type: 'music.play',
+        data: item.assetId
+          ? { assetId: item.assetId, url: `/media/${encodeURIComponent(item.assetId)}`, title: item.title, volume, requestId }
+          : { videoId: item.videoId, title: item.title, startSec: positionSec, volume, requestId }
+      });
+    };
+    if (item.assetId || !pearManager.status().connected) {
+      if (this.pearStopping) void this.pearStopping.then(playInAudioHost);
+      else playInAudioHost();
       return;
     }
-    if (item.assetId && pearManager.status().connected) {
-      // 雙向互斥：切換回本機音樂時停止 Pear Desktop
-      void pearManager.adapter.pause();
-    }
-    this.emitMessage({
-      target: 'audio',
-      type: 'music.play',
-      data: item.assetId
-        ? { assetId: item.assetId, url: `/media/${encodeURIComponent(item.assetId)}`, title: item.title, volume, requestId }
-        : { videoId: item.videoId, title: item.title, startSec: positionSec, volume, requestId }
+
+    this.emitMessage({ target: 'audio', type: 'music.stop' });
+    const playback = new AbortController();
+    this.pearPlayback = playback;
+    const { signal } = playback;
+    this.pearTransition = this.pearTransition.then(async () => {
+      if (signal.aborted) return;
+      const adapter = pearManager.adapter;
+      const selected = await adapter.setVolume(0) && await adapter.selectVideo(item.videoId, signal);
+      if (!selected && !await pearManager.openVideo(item.videoId, signal)) {
+        if (!signal.aborted) this.onAudioHostMessage('music.error', { requestId, message: 'Pear Desktop 無法選取歌曲' });
+        return;
+      }
+      if (!signal.aborted) void this.monitorPearPlayback(item, requestId, signal);
     });
+  }
+
+  private stopPearPlayback(): void {
+    const playback = this.pearPlayback;
+    if (!playback) return;
+    this.pearPlayback = undefined;
+    playback.abort();
+    const stopping = this.pearTransition.then(async () => {
+      if (!await pearManager.adapter.pause()) pearManager.stop();
+    }).finally(() => { if (this.pearStopping === stopping) this.pearStopping = undefined; });
+    this.pearStopping = this.pearTransition = stopping;
+  }
+
+  private async monitorPearPlayback(item: QueueItem, requestId: string, signal: AbortSignal): Promise<void> {
+    const adapter = pearManager.adapter;
+    let started = false;
+    let deadline = Date.now() + 25_000;
+    let previous = -1;
+    let playingRequested = false;
+    while (!signal.aborted) {
+      const state = await adapter.getState();
+      if (signal.aborted) return;
+      const position = state.elapsedSeconds ?? 0;
+      const duration = state.songDuration ?? item.durationSec;
+      if (state.videoId === item.videoId && !playingRequested) {
+        playingRequested = true;
+        await adapter.setVolume(this.pearVolume());
+        if (!signal.aborted && this.nowPlaying.status !== 'paused') await adapter.play();
+      }
+      if (signal.aborted) return;
+      if (playingRequested && state.videoId === item.videoId && !state.isPaused && position > 0 && position > previous) {
+        deadline = Date.now() + 35_000;
+        previous = position;
+        if (!started || this.nowPlaying.status === 'loading') {
+          started = true;
+          this.onAudioHostMessage('music.started', { requestId });
+        }
+        this.onAudioHostMessage('music.progress', { requestId, positionSec: position, durationSec: duration });
+      }
+      const remaining = duration - previous;
+      if (started && duration > 0 && remaining <= 2 && (position >= duration - 0.2 || state.videoId !== item.videoId || state.isPaused)) {
+        this.stopPearPlayback();
+        this.onAudioHostMessage('music.ended', { requestId });
+        return;
+      }
+      if (this.nowPlaying.status === 'paused') deadline = Date.now() + 35_000;
+      if (Date.now() > deadline) {
+        this.stopPearPlayback();
+        this.onAudioHostMessage('music.error', { requestId, message: 'Pear Desktop 播放逾時或已中斷' });
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 750));
+    }
+  }
+
+  private pearVolume(): number {
+    const mix = audioRouter.mix();
+    return Math.round(settings.get().youtube.musicVolume * mix.music * mix.master / 10_000);
+  }
+
+  blocksUpdateRestart(): boolean {
+    const animation = animations.stats();
+    const voice = tts.stats();
+    return this.running || Boolean(this.nowPlaying.item) || animation.active > 0 || animation.queued > 0
+      || Boolean(this.activeVoiceId) || voice.speaking || voice.queueLength > 0;
   }
 
   skipCurrent(reason = '使用者操作'): void {
@@ -709,7 +853,8 @@ export class Runtime extends EventEmitter {
       songQueue.markFinished('skipped');
       this.notify('播放', `已跳過：${current.title}（${reason}）`);
     }
-    if (pearManager.status().connected) void pearManager.adapter.next();
+    this.stopPearPlayback();
+    this.musicRequestId = '';
     this.emitMessage({ target: 'audio', type: 'music.stop' });
     this.nowPlaying = { ...this.nowPlaying, item: null, status: 'idle' };
     this.broadcastNowPlaying();
@@ -717,14 +862,14 @@ export class Runtime extends EventEmitter {
   }
 
   pauseMusic(): void {
-    if (pearManager.status().connected) void pearManager.adapter.pause();
+    if (this.pearPlayback) void pearManager.adapter.pause();
     this.emitMessage({ target: 'audio', type: 'music.pause' });
     this.nowPlaying = { ...this.nowPlaying, status: 'paused' };
     this.broadcastNowPlaying();
   }
 
   resumeMusic(): void {
-    if (pearManager.status().connected) void pearManager.adapter.play();
+    if (this.pearPlayback) void pearManager.adapter.play();
     this.emitMessage({ target: 'audio', type: 'music.resume' });
     if (this.nowPlaying.item) this.nowPlaying = { ...this.nowPlaying, status: 'loading' };
     this.broadcastNowPlaying();
@@ -733,7 +878,7 @@ export class Runtime extends EventEmitter {
   setMusicVolume(volume: number): void {
     const v = Math.max(0, Math.min(100, Math.round(volume)));
     settings.patch({ youtube: { musicVolume: v } });
-    if (pearManager.status().connected) void pearManager.adapter.setVolume(v);
+    if (this.pearPlayback && this.nowPlaying.status !== 'loading') void pearManager.adapter.setVolume(this.pearVolume());
     this.emitMessage({ target: 'audio', type: 'music.volume', data: { volume: v } });
     this.nowPlaying = { ...this.nowPlaying, volume: v };
     this.broadcastNowPlaying();
@@ -785,6 +930,7 @@ export class Runtime extends EventEmitter {
         this.broadcastNowPlaying();
         break;
       case 'music.error': {
+        this.stopPearPlayback();
         this.lastYoutubeErrorAt = Date.now();
         const detail = sanitizeText(playback?.message ?? '播放失敗', 140);
         this.lastYoutubeError = playback?.code ? `${playback.code}：${detail}` : detail;
@@ -821,26 +967,16 @@ export class Runtime extends EventEmitter {
         break;
       }
       case 'voice.started':
+        if ((data as { id?: string })?.id !== this.activeVoiceId || !this.activeVoiceId) break;
         this.markVoiceStarted();
         audioRouter.duck('voice');
         tts.setSpeaking(true);
         break;
       case 'voice.ended':
-        audioRouter.unduck('voice');
-        tts.setSpeaking(false);
-        if (this.duckSafetyTimer) {
-          clearTimeout(this.duckSafetyTimer);
-          this.duckSafetyTimer = null;
-        }
-        break;
       case 'voice.error':
-        this.markVoiceFailed((data as { code?: string } | undefined)?.code ?? 'voice.error');
-        audioRouter.unduck('voice');
-        tts.setSpeaking(false);
-        if (this.duckSafetyTimer) {
-          clearTimeout(this.duckSafetyTimer);
-          this.duckSafetyTimer = null;
-        }
+        if ((data as { id?: string })?.id !== this.activeVoiceId || !this.activeVoiceId) break;
+        if (type === 'voice.error') this.markVoiceFailed((data as { code?: string })?.code ?? type);
+        this.finishVoice();
         break;
       case 'effect.started':
         audioRouter.duck(`effect:${(data as { id?: string })?.id ?? 'legacy'}`);

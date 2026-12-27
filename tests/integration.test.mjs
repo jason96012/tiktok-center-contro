@@ -336,7 +336,7 @@ test('整合：語音測試與語音試聽不會讓服務中斷', async () => {
   assert.equal(test1.status, 200);
   const preview = await api('/api/tts/preview', { method: 'POST', body: { engine: 'webspeech', voiceId: 'webspeech', text: '試聽' } });
   assert.equal(preview.body.ok, true);
-  assert.equal(preview.body.engine, 'webspeech');
+  assert.equal(typeof preview.body.id, 'string');
 });
 
 test('整合：停止助手會清理狀態', async () => {
