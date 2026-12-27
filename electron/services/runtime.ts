@@ -12,6 +12,7 @@ import { animations } from './animations.js';
 import { audioRouter } from './audio.js';
 import { obs } from './obs.js';
 import { logger } from './logger.js';
+import { pearManager } from './pear-manager.js';
 import { COMMAND_HELP, handleCommentCommand, shouldReadAloud } from './commands.js';
 import { sanitizeNickname, sanitizeText, sanitizeUniqueId } from '../../shared/sanitize.js';
 import type { ServiceHealthDetail } from '../../shared/types.js';
@@ -137,6 +138,7 @@ export class Runtime extends EventEmitter {
     this.running = true;
     this.wireEvents();
     audioRouter.apply(s.audio);
+    void pearManager.start();
 
     // TikTok 連線
     if (s.tiktok.enabled) {
@@ -202,6 +204,7 @@ export class Runtime extends EventEmitter {
     }
     this.adapter = null;
     animations.clearAll();
+    pearManager.stop();
     tts.clearQueue();
     audioRouter.resetDucking();
     await obs.disconnect();
