@@ -68,6 +68,7 @@ portable:
   artifactName: "TikTokLiveAssistant-Portable-${version}.${ext}"
 
 publish:
-  provider: generic
-  url: https://updates.example.com/tiktok-live-assistant
-  channel: latest
+  provider: github
+  owner: jason96012
+  repo: tiktok-center-contro
+  releaseType: draft
