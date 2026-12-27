@@ -30,6 +30,8 @@ export type UtteranceKind = 'comment' | 'welcome' | 'gift' | 'follow' | 'system'
 
 export interface Utterance {
   id: string;
+  /** 嚴格 FIFO 遞增序號（於事件接收時立即分配） */
+  seq: number;
   text: string;
   kind: UtteranceKind;
   priority: number;
@@ -70,6 +72,7 @@ export class TtsService extends EventEmitter {
     webspeech: new CircuitBreaker('tts:webspeech', 5, 30_000)
   };
   private activeEngine: TtsEngine = 'webspeech';
+  private nextSeq = 1;
   private dispatched = 0;
   private failed = 0;
   private fallbackCount = 0;
@@ -118,6 +121,7 @@ export class TtsService extends EventEmitter {
 
     const utterance: Utterance = {
       id: `u-${now.toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      seq: this.nextSeq++,
       text: clean,
       kind,
       priority: meta.priority ?? (kind === 'system' ? 90 : kind === 'test' ? 80 : 10),
@@ -125,8 +129,8 @@ export class TtsService extends EventEmitter {
       viewerUniqueId: meta.viewerUniqueId,
       engine: options.engine
     };
+    // 嚴格 FIFO：一律依照事件接收序號播放，禁止任何事件插隊
     this.queue.push(utterance);
-    this.queue.sort((a, b) => b.priority - a.priority || a.createdAt - b.createdAt);
     this.emit('queued', utterance);
     return utterance;
   }

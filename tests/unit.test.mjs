@@ -329,13 +329,25 @@ test('animations: 同時播放上限與逾時自動清理', async () => {
 
 /* ============================ 語音服務 ============================ */
 
-test('tts: 佇列優先權與逾時清理', () => {
+test('tts: 嚴格 FIFO 佇列（100 筆混合事件零插隊）', () => {
   const service = new kit.TtsService();
-  const options = { engine: 'webspeech', voiceId: 'webspeech', rate: 1, pitch: 0, volume: 80, fallbackChain: ['webspeech'], maxQueueLength: 5 };
-  service.enqueue('普通留言', 'comment', options);
-  service.enqueue('系統訊息', 'system', options, { priority: 90 });
-  const next = service.next();
-  assert.equal(next?.text, '系統訊息', '高優先權應先被取出');
+  const options = { engine: 'webspeech', voiceId: 'webspeech', rate: 1, pitch: 0, volume: 80, fallbackChain: ['webspeech'], maxQueueLength: 200 };
+  const kinds = ['comment', 'welcome', 'gift', 'follow', 'system', 'test'];
+  const expected = [];
+  for (let i = 0; i < 100; i += 1) {
+    const kind = kinds[i % kinds.length];
+    const u = service.enqueue(`訊息-${i}-${kind}`, kind, options, { priority: kind === 'system' ? 99 : 1 });
+    assert.ok(u);
+    assert.equal(u.seq, i + 1);
+    expected.push(u);
+  }
+  const actual = [];
+  for (let i = 0; i < 100; i += 1) {
+    actual.push(service.next());
+  }
+  assert.deepEqual(actual.map((u) => u.seq), expected.map((u) => u.seq));
+  assert.deepEqual(actual.map((u) => u.text), expected.map((u) => u.text));
+  assert.equal(service.next(), null);
 });
 
 test('tts: 短時間內的重複留言只朗讀一次', () => {
