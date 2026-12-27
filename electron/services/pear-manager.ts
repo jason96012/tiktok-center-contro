@@ -2,11 +2,12 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import fsp from 'node:fs/promises';
-import { extractPearArchive, installInventory, PEAR_ARCHIVE_BYTES, PEAR_ARCHIVE_SHA256, PEAR_EXECUTABLE } from './pear-install.js';
+import { extractPearArchive, installInventory, pearDisk, PEAR_ARCHIVE_BYTES, PEAR_ARCHIVE_SHA256, PEAR_EXECUTABLE } from './pear-install.js';
 import { dataRoot } from './paths.js';
 import { PearPlayerAdapter } from './pear-player.js';
 import { logger } from './logger.js';
+
+const fsp = pearDisk.promises;
 
 export const PEAR_PINNED_VERSION = '3.12.1';
 export const PEAR_DOWNLOAD_URL =

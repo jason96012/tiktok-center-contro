@@ -1,7 +1,6 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { createReadStream } from 'node:fs';
-import fs from 'node:fs/promises';
+import * as nodeFs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
@@ -10,11 +9,17 @@ export const PEAR_ARCHIVE_SHA256 = '06b3353621176b68bc9dc050828cb259e14fc81cb3d7
 export const PEAR_ARCHIVE_BYTES = 133031340;
 export const PEAR_EXECUTABLE = 'YouTube Music.exe';
 
+// Electron's patched fs interprets nested .asar files as directories. The
+// installation inventory hashes the archive itself, including its header.
+export const pearDisk = process.versions.electron
+  ? require('original-fs') as typeof nodeFs
+  : nodeFs;
+const fs = pearDisk.promises;
 const run = promisify(execFile);
 
 export async function hashFile(file: string, signal?: AbortSignal): Promise<string> {
   const hash = createHash('sha256');
-  for await (const chunk of createReadStream(file, { signal })) hash.update(chunk);
+  for await (const chunk of pearDisk.createReadStream(file, { signal })) hash.update(chunk);
   return hash.digest('hex');
 }
 

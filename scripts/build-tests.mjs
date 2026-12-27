@@ -11,7 +11,7 @@ await build({
   format: 'cjs',
   entryPoints: [path.join(root, 'electron/testkit.ts')],
   outfile: path.join(root, 'dist/test/testkit.js'),
-  external: ['electron', 'ws', 'obs-websocket-js', 'tiktok-live-connector'],
+  external: ['electron', 'original-fs', 'ws', 'obs-websocket-js', 'tiktok-live-connector'],
   logLevel: 'error'
 });
 console.log('測試 bundle 完成 → dist/test/testkit.js');
