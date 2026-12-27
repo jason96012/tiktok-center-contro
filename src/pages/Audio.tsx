@@ -52,6 +52,12 @@ export default function AudioPage(): JSX.Element {
 
         <Card title="自動閃避與保護">
           <div className="space-y-4">
+            <Toggle
+              label="啟用自動閃避背景音樂（預設關閉）"
+              description="開啟後，語音或音效播放時會自動降低背景音樂音量；關閉時三條音訊通道完全獨立"
+              checked={Boolean(audio.duckEnabled)}
+              onChange={(v) => patch({ duckEnabled: v })}
+            />
             <Slider
               label="語音播放時，音樂降到"
               value={audio.duckPercent}
