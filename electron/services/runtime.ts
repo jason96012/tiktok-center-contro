@@ -434,6 +434,34 @@ export class Runtime extends EventEmitter {
     let replied = false;
     const handled = await handleCommentCommand(event, {
       searchSongs: async (query) => {
+        if (pearManager.status().connected) {
+          const pearRes = await pearManager.adapter.search(query);
+          if (pearRes.ok && pearRes.data) {
+            const rawList = Array.isArray(pearRes.data)
+              ? pearRes.data
+              : (pearRes.data as { items?: unknown[]; results?: unknown[] }).items
+                ?? (pearRes.data as { results?: unknown[] }).results
+                ?? [];
+            const songs: Song[] = [];
+            for (const entry of rawList) {
+              if (!entry || typeof entry !== 'object') continue;
+              const rec = entry as Record<string, unknown>;
+              const videoId = typeof rec.videoId === 'string' ? rec.videoId : '';
+              if (!/^[A-Za-z0-9_-]{11}$/.test(videoId)) continue;
+              songs.push({
+                id: videoId,
+                videoId,
+                title: typeof rec.title === 'string' ? rec.title : query,
+                channelTitle: typeof rec.artist === 'string' ? rec.artist : (typeof rec.author === 'string' ? rec.author : 'Pear Desktop'),
+                durationSec: typeof rec.durationSec === 'number' ? rec.durationSec : (typeof rec.duration === 'number' ? rec.duration : 240),
+                thumbnailUrl: typeof rec.thumbnail === 'string' ? rec.thumbnail : '',
+                source: 'search',
+                addedAt: Date.now()
+              });
+            }
+            if (songs.length > 0) return songs;
+          }
+        }
         if (s.youtube.searchSource === 'manual') return [];
         const result = await youtube.search(query, s.youtube.searchCacheTtlHours);
         if (!result.ok) {
@@ -653,7 +681,8 @@ export class Runtime extends EventEmitter {
     this.musicStalledSince = Date.now();
     this.triedCandidates.add(item.videoId);
     if (!item.assetId && pearManager.status().connected) {
-      // 互斥播放：Pear Desktop 連線時僅交由 Pear Desktop 播放，避免雙重播放
+      // 互斥播放：先停止舊播放器，再僅交由 Pear Desktop 播放，避免雙重播放
+      this.emitMessage({ target: 'audio', type: 'music.stop' });
       void (async () => {
         await pearManager.adapter.setVolume(volume);
         const enqueued = await pearManager.adapter.enqueueVideo(item.videoId, 'INSERT_AFTER_CURRENT_VIDEO');
