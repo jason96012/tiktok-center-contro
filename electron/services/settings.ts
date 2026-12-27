@@ -63,6 +63,7 @@ class SettingsService extends EventEmitter {
     s.youtube.maxDurationSec = clamp(s.youtube.maxDurationSec, 30, 7200, 600);
     s.youtube.cooldownSec = clamp(s.youtube.cooldownSec, 0, 3600, 30);
     s.youtube.musicVolume = clamp(s.youtube.musicVolume, 0, 100, 70);
+    s.youtube.searchSource = s.youtube.searchSource === 'manual' ? 'manual' : 'auto';
     s.youtube.searchCacheTtlHours = clamp(s.youtube.searchCacheTtlHours, 0, 168, 12);
     s.youtube.blacklistKeywords = (s.youtube.blacklistKeywords ?? [])
       .map((w) => sanitizeText(w, 40))

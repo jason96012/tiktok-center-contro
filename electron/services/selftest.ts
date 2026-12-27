@@ -223,8 +223,8 @@ async function checkYoutubeOembed(): Promise<SelfTestCheck> {
 
 async function checkYoutubeSearch(): Promise<SelfTestCheck> {
   const key = vault.get('youtubeApiKey');
-  if (!key) {
-    return blocked('youtube.search', '點歌', '關鍵字搜尋（需 YouTube 金鑰）', '尚未設定 YouTube Data API 金鑰，因此只能貼網址點歌', '到「系統設定 → YouTube」按「取得免費金鑰」的 5 步教學，貼上金鑰後再測');
+  if (settings.get().youtube.searchSource === 'manual' || !key) {
+    return notTested('youtube.search', '點歌', '官方關鍵字搜尋', '目前可使用免金鑰手動選歌與網址或 ID 點歌', '如要測試自動關鍵字搜尋，請選擇官方 Data API 並設定金鑰');
   }
   const result = await youtube.search('晴天', settings.get().youtube.searchCacheTtlHours);
   if (!result.ok) {

@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { parseYouTubeUrl } from '../../shared/sanitize.js';
 import { useStore } from '../lib/store.js';
 import { apiPost, uploadAsset } from '../lib/api.js';
 import { Button, Card, EmptyState, formatDuration, PageHeader, ProgressBar, Slider, Stat, Tag } from '../components/ui.js';
@@ -167,18 +168,22 @@ export default function PlayerPage(): JSX.Element {
 
 function ManualAdd({ onAdded }: { onAdded: () => void }): JSX.Element {
   const [query, setQuery] = useState('');
+  const [message, setMessage] = useState('');
+  const parsed = parseYouTubeUrl(query);
   const [busy, setBusy] = useState(false);
 
   const submit = async (): Promise<void> => {
     if (!query.trim()) return;
     setBusy(true);
     try {
-      const isUrl = /^https?:\/\//.test(query.trim()) || /youtu\.be/.test(query);
-      const result = await apiPost<{ ok: boolean; message?: string }>('/api/queue/add', isUrl ? { url: query.trim() } : { query: query.trim() });
+      const result = await apiPost<{ ok: boolean; message?: string }>('/api/queue/add', { query: query.trim() });
+      setMessage(result.message ?? '');
       if (result.ok) {
         setQuery('');
         onAdded();
       }
+    } catch {
+      setMessage('目前無法連線。請稍後重試，或在 YouTube 選歌後貼回影片網址。');
     } finally {
       setBusy(false);
     }
@@ -188,7 +193,7 @@ function ManualAdd({ onAdded }: { onAdded: () => void }): JSX.Element {
     <div className="space-y-2">
       <input
         className="input"
-        placeholder="輸入歌名或貼上 YouTube 網址"
+        placeholder="輸入歌名、歌手、YouTube 網址或影片 ID"
         value={query}
         aria-label="搜尋歌曲"
         onChange={(e) => setQuery(e.target.value)}
@@ -199,6 +204,11 @@ function ManualAdd({ onAdded }: { onAdded: () => void }): JSX.Element {
       <Button className="w-full" variant="primary" disabled={busy || !query.trim()} onClick={() => void submit()}>
         {busy ? '加入中…' : '加入歌單'}
       </Button>
+      {message && <p role="status" className="text-sm text-slate-300">{message}</p>}
+      <a className="text-sm text-sky-300 underline"
+        href={query.trim() && parsed.kind === 'invalid' ? `https://www.youtube.com/results?search_query=${encodeURIComponent(query.trim())}` : 'https://www.youtube.com/'}
+        target="_blank" rel="noopener noreferrer">到 YouTube 手動搜尋</a>
+      <p className="text-xs text-slate-400">選好影片後貼回網址或影片 ID。直播前請確認公開播放授權。</p>
     </div>
   );
 }

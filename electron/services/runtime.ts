@@ -343,10 +343,11 @@ export class Runtime extends EventEmitter {
     let replied = false;
     const handled = await handleCommentCommand(event, {
       searchSongs: async (query) => {
+        if (s.youtube.searchSource === 'manual') return [];
         const result = await youtube.search(query, s.youtube.searchCacheTtlHours);
         if (!result.ok) {
           if (result.errorCode === 'E_YT_NO_API_KEY') {
-            this.notify('點歌提示', '尚未設定 YouTube 金鑰，目前只能貼網址點歌');
+            this.notify('點歌提示', '未設定 YouTube 金鑰。可在 YouTube 手動搜尋，再貼影片網址或 ID');
           } else if (result.errorCode === 'E_YT_QUOTA_EXCEEDED') {
             this.notify('點歌提示', '今日 YouTube 搜尋額度已用完，仍可貼網址點歌');
           }
@@ -807,7 +808,7 @@ export class Runtime extends EventEmitter {
         detail: !s.youtube.enabled
           ? '已關閉'
           : !youtube.hasApiKey()
-            ? '未設定金鑰（僅支援貼網址點歌）'
+            ? '免金鑰點歌：貼網址或影片 ID'
             : this.nowPlaying.item
               ? `播放中：${this.nowPlaying.item.title}`
               : '待機中',

@@ -62,7 +62,15 @@ export default function SettingsPage(): JSX.Element {
 
         <Card title="YouTube 點歌" description="有金鑰可用「點歌 歌名」；沒有金鑰也能用「貼上網址點歌」">
           <div className="space-y-3">
-            <Field label="YouTube API 金鑰">
+            <Select label="歌曲搜尋來源" value={settings.youtube.searchSource}
+              onChange={(value) => void patchSettings({ youtube: { searchSource: value } })}
+              options={[
+                { value: 'auto', label: '官方 Data API（有金鑰時自動搜尋）' },
+                { value: 'manual', label: '手動在 YouTube 搜尋（免金鑰）' }
+              ]}
+              hint="兩種模式都能直接貼影片網址或 ID。直播前請確認音樂公開播放授權。"
+            />
+            <Field label="YouTube API 金鑰（選填）">
               <div className="space-y-2">
                 <input
                   className="input font-mono text-[12px]"

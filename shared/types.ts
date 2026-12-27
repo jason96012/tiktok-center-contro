@@ -82,6 +82,7 @@ export interface TikTokSettings {
 
 export interface YouTubeSettings {
   enabled: boolean;
+  searchSource: 'auto' | 'manual';
   /** 空的 API Key 時僅支援「貼上連結點歌」，不支援關鍵字搜尋 */
   hasApiKey?: boolean;
   regionCode: string;

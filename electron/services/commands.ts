@@ -94,9 +94,9 @@ export async function handleCommentCommand(event: LiveEvent, deps: CommandDeps):
       }
 
       const url = extractYouTubeUrl(argument);
+      const parsed = parseYouTubeUrl(url ?? argument);
       let songs: Song[] = [];
-      if (url) {
-        const parsed = parseYouTubeUrl(url);
+      if (url || parsed.kind !== 'invalid') {
         if (parsed.kind === 'video' && parsed.videoId) {
           const song = await deps.lookupVideo(parsed.videoId);
           if (song) songs = [song];
@@ -111,7 +111,7 @@ export async function handleCommentCommand(event: LiveEvent, deps: CommandDeps):
       } else {
         songs = await deps.searchSongs(argument);
         if (songs.length === 0) {
-          deps.reply(`找不到「${sanitizeText(argument, 40)}」，換個關鍵字試試？`);
+          deps.reply(`找不到「${sanitizeText(argument, 40)}」，可以到 YouTube 搜尋後貼上影片網址或 ID。`);
           return true;
         }
       }
@@ -122,7 +122,7 @@ export async function handleCommentCommand(event: LiveEvent, deps: CommandDeps):
         requestedBy: viewer
           ? { uniqueId: viewer.uniqueId, nickname: viewer.nickname, isVip: Boolean(viewer.isVip) }
           : undefined,
-        source: url ? 'url' : 'search'
+        source: parsed.kind === 'video' ? 'url' : 'search'
       };
       const result = deps.addToQueue(withRequester);
       deps.reply(result.message);

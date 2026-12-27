@@ -47,7 +47,8 @@ export function createDefaultSettings(): AppSettings {
       blacklistKeywords: [],
       defaultPlaylistUrl: '',
       musicVolume: 70,
-      searchCacheTtlHours: 12
+      searchCacheTtlHours: 12,
+      searchSource: 'auto'
     },
     tts: {
       enabled: true,

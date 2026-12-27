@@ -241,6 +241,22 @@ test('整合：貼網址點歌可加入佇列（不需要 API 金鑰）', async 
   assert.equal(item.videoId, 'dQw4w9WgXcQ');
 });
 
+test('整合：免金鑰手動模式可加入影片 ID 並提供人工搜尋備援', async () => {
+  await api('/api/settings', { method: 'POST', body: { youtube: { searchSource: 'manual' } } });
+  try {
+    const added = await api('/api/queue/add', { method: 'POST', body: { query: 'aqz-KE-bpKQ' } });
+    assert.equal(added.body.ok, true);
+    assert.ok(added.body.queue.items.some((item) => item.videoId === 'aqz-KE-bpKQ'));
+    for (const query of ['晴天', 'Big Buck Bunny', '周杰倫']) {
+      const result = await api('/api/queue/add', { method: 'POST', body: { query } });
+      assert.equal(result.body.ok, false);
+      assert.equal(result.body.manualSearch, true);
+    }
+  } finally {
+    await api('/api/settings', { method: 'POST', body: { youtube: { searchSource: 'auto' } } });
+  }
+});
+
 test('整合：無效網址不會加入佇列', async () => {
   const bad = await api('/api/queue/add', { method: 'POST', body: { url: 'https://evil.example.com/watch?v=abc' } });
   assert.equal(bad.body.ok, false);

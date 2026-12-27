@@ -18,7 +18,7 @@ import { runDiagnostics, runRepair, reportToText } from './diagnostics.js';
 import { createBackup, listBackups, restoreBackup } from './backup.js';
 import { watchdog } from './watchdog.js';
 import { simulator } from '../adapters/tiktok-simulator.js';
-import { sanitizeText, sanitizeUniqueId } from '../../shared/sanitize.js';
+import { parseYouTubeUrl, sanitizeText, sanitizeUniqueId } from '../../shared/sanitize.js';
 import { APP_VERSION, VOICE_CATALOG } from '../../shared/defaults.js';
 import { setOverlayToken } from './localtoken.js';
 import { soak } from './soak.js';
@@ -681,15 +681,23 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
                 addedAt: Date.now()
               } as unknown as Awaited<ReturnType<typeof youtube.search>>['songs'][number]
             ];
-          } else if (videoUrl) {
-            const { parseYouTubeUrl } = await import('../../shared/sanitize.js');
-            const parsed = parseYouTubeUrl(videoUrl);
+          } else if (videoUrl || query) {
+            const input = videoUrl || query || '';
+            const parsed = parseYouTubeUrl(input);
             if (parsed.kind === 'video' && parsed.videoId) {
               const song = await youtube.lookupVideo(parsed.videoId);
               if (song) songs = [song];
+            } else if (!videoUrl && parsed.kind !== 'playlist' && !/^https?:\/\//i.test(input.trim())) {
+              const preferences = settings.get().youtube;
+              if (preferences.searchSource === 'auto') {
+                const result = await youtube.search(input, preferences.searchCacheTtlHours);
+                songs = result.songs;
+              }
+              if (!songs.length) {
+                json(200, { ok: false, manualSearch: true, message: '自動搜尋無法選歌。請到 YouTube 搜尋，再貼上影片網址或 ID。' });
+                return;
+              }
             }
-          } else if (query) {
-            songs = (await youtube.search(query, settings.get().youtube.searchCacheTtlHours)).songs;
           }
           if (!songs.length) {
             json(200, { ok: false, message: '找不到符合的歌曲' });
