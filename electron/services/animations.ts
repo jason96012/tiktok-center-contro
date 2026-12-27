@@ -94,12 +94,27 @@ export class AnimationEngine extends EventEmitter {
       .filter((rule) => rule.enabled && rule.trigger === trigger)
       .filter((rule) => {
         if (rule.matchViewer && rule.matchViewer !== event.viewer?.uniqueId) return false;
+        if (rule.followerOnly === 'follower' && event.viewer?.isFollower !== true) return false;
+        if (rule.followerOnly === 'non_follower' && event.viewer?.isFollower !== false) return false;
         if (rule.matchGift) {
           const giftId = event.gift?.giftId ?? '';
           const giftName = event.gift?.name ?? '';
           if (rule.matchGift !== giftId && !giftName.includes(rule.matchGift)) return false;
         }
-        if (trigger === 'gift' && (event.gift?.comboCount ?? 0) < rule.minGiftCount) return false;
+        if (trigger === 'gift') {
+          const comboCount = event.gift?.comboCount ?? 0;
+          if (comboCount < rule.minGiftCount) return false;
+          if (rule.comboMode === 'repeat_end' && event.gift?.repeatEnd !== true) return false;
+          if (rule.comboMode === 'combo_only' && event.gift?.repeatEnd !== false) return false;
+          if ((rule.minGiftDiamonds ?? 0) > 0) {
+            if (typeof event.gift?.diamondCount !== 'number') return false;
+            if (event.gift.diamondCount < rule.minGiftDiamonds!) return false;
+          }
+          if ((rule.minTotalDiamonds ?? 0) > 0) {
+            if (typeof event.gift?.diamondCount !== 'number') return false;
+            if (event.gift.diamondCount * Math.max(1, comboCount) < rule.minTotalDiamonds!) return false;
+          }
+        }
         return true;
       })
       .sort((a, b) => b.priority - a.priority);

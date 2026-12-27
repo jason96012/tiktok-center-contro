@@ -779,3 +779,37 @@ test('audio: 三通道（Music/SFX/TTS）獨立音量調整互不干擾', () => 
   assert.equal(router.mix().effect, 60);
   router.resetDucking();
 });
+
+test('animations: 粉絲條件、鑽石門檻與連擊模式嚴格比對（未知欄位不誤觸發）', () => {
+  const engine = new kit.AnimationEngine();
+  const dispatched = [];
+  engine.on('play', (d) => dispatched.push(d));
+
+  const followerRule = { ...engine.makeTestRule('member'), id: 'f-only', followerOnly: 'follower' };
+  const nonFollowerRule = { ...engine.makeTestRule('member'), id: 'nf-only', followerOnly: 'non_follower' };
+  const giftRule = { ...engine.makeTestRule('gift'), id: 'g-diamond', minGiftDiamonds: 10, minTotalDiamonds: 30, comboMode: 'repeat_end' };
+
+  // 未知 isFollower 不得觸發 follower 或 non_follower
+  engine.handleEvent({ id: 'm-unk', type: 'member', ts: Date.now(), source: 'simulator', viewer: { userId: 'u1', uniqueId: 'u1', nickname: '未知' } }, [followerRule, nonFollowerRule]);
+  assert.equal(dispatched.length, 0);
+
+  // isFollower=true 僅觸發 follower
+  engine.handleEvent({ id: 'm-yes', type: 'member', ts: Date.now(), source: 'simulator', viewer: { userId: 'u2', uniqueId: 'u2', nickname: '粉絲', isFollower: true } }, [followerRule, nonFollowerRule]);
+  assert.equal(dispatched.length, 1);
+  assert.equal(dispatched[0].animation.ruleId, 'f-only');
+
+  // 未知 diamondCount 不得觸發
+  engine.handleEvent({ id: 'g-unk', type: 'gift', ts: Date.now(), source: 'simulator', viewer: { userId: 'u3', uniqueId: 'u3', nickname: 'A' }, gift: { giftId: '1', name: 'Rose', comboCount: 5, diamondCount: undefined, repeatEnd: true } }, [giftRule]);
+  assert.equal(dispatched.length, 1);
+
+  // 連擊未結束（repeatEnd=false）不得觸發 repeat_end 規則
+  engine.handleEvent({ id: 'g-mid', type: 'gift', ts: Date.now(), source: 'simulator', viewer: { userId: 'u3', uniqueId: 'u3', nickname: 'A' }, gift: { giftId: '1', name: 'Rose', comboCount: 5, diamondCount: 10, repeatEnd: false } }, [giftRule]);
+  assert.equal(dispatched.length, 1);
+
+  // 連擊結束且單個 10、累計 30 達標，應觸發
+  engine.handleEvent({ id: 'g-end', type: 'gift', ts: Date.now(), source: 'simulator', viewer: { userId: 'u3', uniqueId: 'u3', nickname: 'A' }, gift: { giftId: '1', name: 'Rose', comboCount: 3, diamondCount: 10, repeatEnd: true } }, [giftRule]);
+  assert.equal(dispatched.length, 2);
+  assert.equal(dispatched[1].animation.ruleId, 'g-diamond');
+
+  engine.clearAll();
+});

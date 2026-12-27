@@ -162,6 +162,14 @@ export interface AnimationRule {
   matchGift: string;
   /** 送禮數量門檻 */
   minGiftCount: number;
+  /** 粉絲條件：'any' 不限、'follower' 僅粉絲、'non_follower' 僅非粉絲（未知身分不觸發） */
+  followerOnly?: 'any' | 'follower' | 'non_follower';
+  /** 單個禮物鑽石價值門檻（未知價值不觸發） */
+  minGiftDiamonds?: number;
+  /** 累計禮物鑽石價值門檻（diamondCount * comboCount；未知價值不觸發） */
+  minTotalDiamonds?: number;
+  /** 連擊觸發模式：'any' 不限、'repeat_end' 僅連擊結束、'combo_only' 僅連擊中 */
+  comboMode?: 'any' | 'repeat_end' | 'combo_only';
   assetId: string;
   soundAsset?: string;
   /** 自訂顯示文字範本（可使用 {nickname} 變數） */
