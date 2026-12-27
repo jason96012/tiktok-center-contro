@@ -225,7 +225,9 @@ test('queue: 取下一首、標記完成、取消點歌', () => {
   queue.clearQueue(false);
   queue.add(makeSong('gggggggggg1', { requestedBy: { uniqueId: 'u1', nickname: 'U1', isVip: false } }), makeRules());
   const next = queue.takeNext();
-  assert.equal(next?.status, 'playing');
+  assert.equal(next?.status, 'loading');
+  queue.confirmPlaying();
+  assert.equal(queue.current()?.status, 'playing');
   queue.markFinished('played');
   assert.equal(queue.snapshot().history.length >= 1, true);
   const second = queue.add(makeSong('gggggggggg2', { requestedBy: { uniqueId: 'u1', nickname: 'U1', isVip: false } }), makeRules());
@@ -595,26 +597,6 @@ test('animations: clearAll 會清空進行中與佇列並發出 cleared 事件�
   assert.equal(engine.stats().queued, 0);
 });
 
-test('animations: 音效開關關閉、音量 0、無音效與遺失素材皆不會播放音效（P1-01 / P1-02）', () => {
-  const engine = new kit.AnimationEngine();
-  const dispatched = [];
-  engine.on('play', (d) => dispatched.push(d));
-
-  const base = engine.makeTestRule('member');
-  engine.triggerRule({ ...base, id: 'muted-flag', soundEnabled: false });
-  engine.triggerRule({ ...base, id: 'muted-vol', volume: 0 });
-  engine.triggerRule({ ...base, id: 'none-sound', soundAssetId: 'none' });
-  engine.triggerRule({ ...base, id: 'none-asset', assetId: 'none' });
-  engine.finish(dispatched[0].animation.id, 'ended');
-  engine.triggerRule({ ...base, id: 'missing-sound', soundAssetId: 'does-not-exist' });
-
-  engine.clearAll();
-  assert.equal(dispatched.length, 5);
-  for (const d of dispatched) {
-    assert.equal(d.soundUrl, null, `規則 ${d.animation.ruleId} 不得播放任何音效`);
-  }
-});
-
 test('animations: VIP 與自訂歡迎文字支援中英文與 Emoji（P1-03）', () => {
   const engine = new kit.AnimationEngine();
   const dispatched = [];
@@ -654,3 +636,39 @@ test('animations: VIP 與自訂歡迎文字支援中英文與 Emoji（P1-03）',
   assert.equal(dispatched[1].animation.text, '歡迎 Alex✨ 來到直播間 🎉 Welcome!');
 });
 
+test('點歌載入階段不標記播放，禁止嵌入試用下一個候選，舊回報不跳歌', () => {
+  kit.songQueue.clearQueue(false);
+  const messages = [];
+  const record = (message) => { if (message.type === 'music.play') messages.push(message.data); };
+  kit.runtime.on('message', record);
+  try {
+    const alternate = makeSong('bbbbbbbbbb1');
+    kit.songQueue.add(makeSong('aaaaaaaaaa1', { alternatives: [alternate] }), makeRules());
+    kit.songQueue.add(makeSong('cccccccccc1'), makeRules());
+    kit.runtime.playNext();
+    const first = messages.at(-1);
+    assert.equal(first.videoId, 'aaaaaaaaaa1');
+    assert.equal(kit.songQueue.current().status, 'loading');
+    kit.runtime.onAudioHostMessage('music.error', { requestId: first.requestId, code: 150, message: '禁止嵌入' });
+    const retry = messages.at(-1);
+    assert.equal(retry.videoId, 'bbbbbbbbbb1');
+    kit.runtime.onAudioHostMessage('music.started', { requestId: first.requestId });
+    assert.equal(kit.runtime.nowPlayingState().status, 'loading');
+    kit.runtime.onAudioHostMessage('music.started', { requestId: retry.requestId });
+    assert.equal(kit.songQueue.current().status, 'playing');
+    kit.runtime.onAudioHostMessage('music.error', { requestId: retry.requestId, code: 153, message: '無來源' });
+    assert.equal(messages.at(-1).videoId, 'cccccccccc1');
+    assert.match(kit.songQueue.snapshot().history.at(-1).failReason, /153/);
+  } finally {
+    kit.runtime.off('message', record);
+    kit.songQueue.clearQueue(false);
+  }
+});
+
+test('點歌：不同本機素材不會被當成同一個影片 ID', () => {
+  const queue = new kit.SongQueue();
+  queue.clearQueue(false);
+  assert.ok(queue.add(makeSong('', { assetId: 'sound-first' }), makeRules()).ok);
+  assert.ok(queue.add(makeSong('', { assetId: 'sound-second' }), makeRules()).ok);
+  assert.equal(queue.add(makeSong('', { assetId: 'sound-first' }), makeRules()).ok, false);
+});

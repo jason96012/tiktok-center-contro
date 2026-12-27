@@ -30,7 +30,6 @@ let audioRecoveryTimer: NodeJS.Timeout | undefined;
 let audioRecoveryAttempts = 0;
 
 // 音訊主機需要在沒有使用者手勢的情況下播放語音（直播場景必須）
-app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 app.commandLine.appendSwitch('disable-features', 'HardwareMediaKeyHandling');
 
 /** 更新回滾：記錄「啟動前版本」，若新版本 3 次內未成功啟動就回滾 */

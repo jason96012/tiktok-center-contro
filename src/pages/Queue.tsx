@@ -6,7 +6,7 @@ import { Button, Card, cx, EmptyState, formatDuration, PageHeader, Stat, Tag } f
 export default function QueuePage(): JSX.Element {
   const { queue, settings, toast } = useStore();
   const pending = queue.items.filter((i) => i.status === 'pending_approval');
-  const queued = queue.items.filter((i) => i.status === 'queued' || i.status === 'playing');
+  const queued = queue.items.filter((i) => i.status === 'queued' || i.status === 'loading' || i.status === 'playing');
 
   const action = async (path: string, body?: unknown): Promise<void> => {
     await apiPost(path, body);
@@ -85,6 +85,7 @@ export default function QueuePage(): JSX.Element {
                 <div className="min-w-0 flex-1">
                   <p className="flex items-center gap-2 truncate text-[13.5px] font-medium text-slate-100">
                     {item.title}
+                    {item.status === 'loading' && <Tag tone="muted">載入中</Tag>}
                     {item.status === 'playing' && <Tag tone="admin">播放中</Tag>}
                     {item.requestedBy?.isVip && <Tag tone="vip">VIP</Tag>}
                   </p>

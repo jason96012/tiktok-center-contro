@@ -47,6 +47,11 @@ class SettingsService extends EventEmitter {
     const d = createDefaultSettings();
     const s = deepMerge(d, input);
 
+    if (s.version < 2) {
+      s.effects.member.voice = s.tts.welcomeEnabled !== false;
+      s.effects.vip_member.voice = s.tts.welcomeEnabled !== false;
+      s.effects.gift.voice = s.tts.giftThanksEnabled !== false;
+    }
     s.version = SETTINGS_SCHEMA_VERSION;
     s.theme = s.theme === 'light' ? 'light' : 'dark';
     s.aspect = s.aspect === 'landscape' ? 'landscape' : 'portrait';
@@ -111,6 +116,18 @@ class SettingsService extends EventEmitter {
       s.overlays[kind] = o;
     }
 
+    for (const key of ['member', 'vip_member', 'gift'] as const) {
+      const profile = s.effects?.[key] ?? d.effects[key];
+      s.effects ??= d.effects;
+      s.effects[key] = {
+        animation: profile.animation !== false,
+        sound: profile.sound !== false,
+        voice: profile.voice !== false,
+        soundAsset: sanitizeText(profile.soundAsset, 60) || 'builtin',
+        volume: clamp(profile.volume, 0, 100, d.effects[key].volume),
+        maxSeconds: clamp(profile.maxSeconds, 0.5, 30, 5)
+      };
+    }
     // 動畫規則
     s.animations = (s.animations ?? [])
       .slice(0, 100)
@@ -126,7 +143,8 @@ class SettingsService extends EventEmitter {
         volume: clamp(rule.volume, 0, 100, 70),
         cooldownSec: clamp(rule.cooldownSec, 0, 3600, 10),
         priority: clamp(rule.priority, 0, 100, 50),
-        assetId: sanitizeText(rule.assetId, 60)
+        assetId: sanitizeText(rule.assetId, 60),
+        soundAsset: sanitizeText(rule.soundAsset, 60)
       }));
 
     s.vipViewers = (s.vipViewers ?? []).map(sanitizeUniqueId).filter(Boolean).slice(0, 1000);
@@ -143,7 +161,14 @@ class SettingsService extends EventEmitter {
 
   /** 深層合併更新（介面可只傳有變動的欄位） */
   patch(partial: unknown): AppSettings {
-    this.value = this.normalize(deepMerge(this.value, partial));
+    const merged = deepMerge(this.value, partial);
+    const legacy = (partial as { tts?: Partial<AppSettings['tts']> } | null)?.tts;
+    if (typeof legacy?.welcomeEnabled === 'boolean') {
+      merged.effects.member.voice = legacy.welcomeEnabled;
+      merged.effects.vip_member.voice = legacy.welcomeEnabled;
+    }
+    if (typeof legacy?.giftThanksEnabled === 'boolean') merged.effects.gift.voice = legacy.giftThanksEnabled;
+    this.value = this.normalize(merged);
     this.dirty = true;
     this.schedulePersist();
     this.emit('changed', this.value);

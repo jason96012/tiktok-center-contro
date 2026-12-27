@@ -63,8 +63,9 @@ export class SongQueue extends EventEmitter {
     this.currentId = result.value.currentId ?? null;
     // 上次關閉時正在播放的歌，下次啟動重新排回佇列最前面
     const current = this.items.find((i) => i.id === this.currentId);
-    if (current && current.status === 'playing') {
+    if (current && ['loading', 'playing'].includes(current.status)) {
       current.status = 'queued';
+      this.currentId = null;
     }
     logger.info('queue', `已載入佇列：${this.items.length} 首`);
   }
@@ -89,7 +90,7 @@ export class SongQueue extends EventEmitter {
   }
 
   size(): number {
-    return this.items.filter((i) => i.status === 'queued' || i.status === 'playing').length;
+    return this.items.filter((i) => i.status === 'queued' || i.status === 'loading' || i.status === 'playing').length;
   }
 
   /** 加入點歌：回傳可讀的中文結果，指令處理器直接朗讀 */
@@ -110,7 +111,7 @@ export class SongQueue extends EventEmitter {
       return { ok: false, reason: '這首歌的名稱含有不適合的詞語', code: 'KEYWORD_BLOCKED' };
     }
 
-    if (rules.duplicateFilter && this.items.some((i) => i.videoId === song.videoId && i.status !== 'played')) {
+    if (rules.duplicateFilter && this.items.some((i) => (song.assetId ? i.assetId === song.assetId : !i.assetId && i.videoId === song.videoId) && ['pending_approval', 'queued', 'loading', 'playing'].includes(i.status))) {
       return { ok: false, reason: '這首歌已經在歌單裡了', code: 'DUPLICATE' };
     }
 
@@ -170,8 +171,8 @@ export class SongQueue extends EventEmitter {
   /** VIP 優先、先點先播 */
   private sortQueue(): void {
     this.items.sort((a, b) => {
-      if (a.status === 'playing' && b.status !== 'playing') return -1;
-      if (b.status === 'playing' && a.status !== 'playing') return 1;
+      if (a.id === this.currentId && b.id !== this.currentId) return -1;
+      if (b.id === this.currentId && a.id !== this.currentId) return 1;
       if (a.priority !== b.priority) return b.priority - a.priority;
       return a.addedAt - b.addedAt;
     });
@@ -198,23 +199,39 @@ export class SongQueue extends EventEmitter {
     return true;
   }
 
-  /** 取出下一首（同時設為 playing） */
-  takeNext(): QueueItem | null {
+  /** 取出下一首（開始載入） */
+  takeNext(allowYouTube = true): QueueItem | null {
     this.load();
-    const next = this.items.find((i) => i.status === 'queued');
+    const next = this.items.find((i) => i.status === 'queued' && (allowYouTube || Boolean(i.assetId)));
     if (!next) {
       this.currentId = null;
       this.persist();
       return null;
     }
     for (const item of this.items) {
-      if (item.status === 'playing') item.status = 'skipped';
+      if (['loading', 'playing'].includes(item.status)) item.status = 'skipped';
     }
-    next.status = 'playing';
+    next.status = 'loading';
     this.currentId = next.id;
     this.sortQueue();
     this.persist();
     return next;
+  }
+
+  replaceCurrentVideo(candidate: NonNullable<Song['alternatives']>[number]): QueueItem | null {
+    const current = this.current();
+    if (!current) return null;
+    const { videoId, title, channelTitle, durationSec, thumbnailUrl } = candidate;
+    Object.assign(current, { videoId, title, channelTitle, durationSec, thumbnailUrl, status: 'loading' });
+    this.persist();
+    return current;
+  }
+
+  confirmPlaying(): void {
+    const current = this.current();
+    if (!current || current.status === 'playing') return;
+    current.status = 'playing';
+    this.persist();
   }
 
   /** 目前播放的歌曲 */
@@ -283,7 +300,7 @@ export class SongQueue extends EventEmitter {
 
   clearQueue(keepCurrent = true): void {
     this.load();
-    this.items = keepCurrent ? this.items.filter((i) => i.status === 'playing') : [];
+    this.items = keepCurrent ? this.items.filter((i) => i.id === this.currentId) : [];
     if (!keepCurrent) this.currentId = null;
     this.persist();
   }
@@ -292,7 +309,7 @@ export class SongQueue extends EventEmitter {
   cancelByUser(uniqueId: string): QueueItem | null {
     this.load();
     const id = sanitizeUniqueId(uniqueId);
-    const target = this.items.find((i) => i.requestedBy?.uniqueId === id && i.status !== 'playing');
+    const target = this.items.find((i) => i.requestedBy?.uniqueId === id && ['queued', 'pending_approval'].includes(i.status));
     if (!target) return null;
     this.items = this.items.filter((i) => i.id !== target.id);
     this.persist();

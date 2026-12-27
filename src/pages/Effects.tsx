@@ -2,7 +2,7 @@ import React, { useRef, useState } from 'react';
 import { useStore } from '../lib/store.js';
 import { apiPost, uploadAsset } from '../lib/api.js';
 import { Button, Card, EmptyState, Field, PageHeader, Select, Slider, Tag, Toggle } from '../components/ui.js';
-import type { AnimationRule, AnimationTrigger } from '@shared/types.js';
+import { EFFECT_GROUPS, type AnimationRule, type AnimationTrigger, type EffectProfile } from '@shared/types.js';
 
 const TRIGGERS: Array<{ value: AnimationTrigger; label: string }> = [
   { value: 'member', label: '一般觀眾進場' },
@@ -31,6 +31,9 @@ export default function EffectsPage(): JSX.Element {
   const [editing, setEditing] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const rules = settings?.animations ?? [];
+  const sounds = assets.filter((asset) => asset.kind === 'audio');
+  const soundOptions = [{ value: 'builtin', label: '對應的內建音效' }, { value: 'none', label: '不播放音效' },
+    ...sounds.map((asset) => ({ value: asset.id, label: asset.name }))];
 
   const upload = async (files: FileList | File[]): Promise<void> => {
     for (const file of Array.from(files)) {
@@ -42,14 +45,13 @@ export default function EffectsPage(): JSX.Element {
         toast({
           kind: 'error',
           title: result.code === 'E_ASSET_TOO_LARGE' ? '檔案太大（上限 60 MB）' : '不支援這種檔案格式',
-          steps: result.code === 'E_ASSET_TOO_LARGE' ? ['請先壓縮或縮短影片長度'] : ['支援 MP4、WebM、GIF、PNG、JPG、MP3、WAV、Lottie JSON']
+          steps: result.code === 'E_ASSET_TOO_LARGE' ? ['請先壓縮或縮短影片長度'] : ['支援 MP4、WebM、GIF、PNG、JPG、MP3、WAV、OGG、Lottie JSON']
         });
       }
     }
   };
 
   const saveRules = async (next: AnimationRule[]): Promise<void> => {
-    await apiPost('/api/animation/rules', { rules: next });
     await patchSettings({ animations: next });
   };
 
@@ -91,6 +93,8 @@ export default function EffectsPage(): JSX.Element {
             <Button size="sm" onClick={() => void apiPost('/api/animation/trigger', { trigger: 'gift' })}>
               預覽送禮特效
             </Button>
+            <Button size="sm" onClick={() => void apiPost('/api/animation/stop-test', {})}>立即停止測試</Button>
+            <Button size="sm" variant="danger" onClick={() => void apiPost('/api/animation/clear', {})}>清除所有特效</Button>
             <Button size="sm" variant="primary" onClick={() => void addRule('member')}>
               ＋ 新增規則
             </Button>
@@ -98,8 +102,32 @@ export default function EffectsPage(): JSX.Element {
         }
       />
 
+      {settings && <Card title="動畫、音效及語音">
+        <div className="grid gap-4 lg:grid-cols-3">
+          {EFFECT_GROUPS.map((group) => {
+            const profile = settings.effects[group];
+            const update = (patch: Partial<EffectProfile>) => void patchSettings({ effects: { [group]: patch } });
+            return <div key={group} className="space-y-2">
+              <h3 className="font-medium">{TRIGGERS.find((entry) => entry.value === group)?.label}</h3>
+              <Toggle label="動畫" checked={profile.animation} onChange={(animation) => update({ animation })} />
+              <Toggle label="音效" checked={profile.sound} onChange={(sound) => update({ sound })} />
+              <Toggle label={group === 'gift' ? '感謝語音' : '歡迎語音'} checked={profile.voice} onChange={(voice) => update({ voice })} />
+              <Select label="指定音效" value={profile.soundAsset} options={soundOptions} onChange={(soundAsset) => update({ soundAsset })} />
+              <Slider label="音效音量" min={0} max={100} value={profile.volume} suffix="%" onChange={(volume) => update({ volume })} />
+              <Slider label="最長音效時間" min={1} max={30} value={profile.maxSeconds} suffix=" 秒" onChange={(maxSeconds) => update({ maxSeconds })} />
+              <div className="flex gap-2">
+                <Button size="sm" onClick={async () => {
+                  const result = await apiPost<{ ok: boolean; message: string }>('/api/effect/preview', { group });
+                  toast({ kind: result.ok ? 'ok' : 'warn', title: result.message });
+                }}>試聽音效</Button>
+                <Button size="sm" onClick={() => update({ animation: true, sound: true, voice: true, soundAsset: 'builtin', volume: group === 'gift' ? 80 : group === 'vip_member' ? 70 : 60, maxSeconds: 5 })}>恢復這類預設</Button>
+              </div>
+            </div>;
+          })}
+        </div>
+      </Card>}
       <div className="grid gap-6 lg:grid-cols-3">
-        <Card title="素材庫" description="支援 MP4、WebM（透明背景）、GIF、PNG、JPG、MP3、WAV、Lottie JSON；單檔上限 60 MB" className="lg:col-span-1">
+        <Card title="素材庫" description="支援 MP4、WebM（透明背景）、GIF、PNG、JPG、MP3、WAV、OGG、Lottie JSON；單檔上限 60 MB" className="lg:col-span-1">
           <div
             onDragOver={(e) => {
               e.preventDefault();
@@ -125,7 +153,7 @@ export default function EffectsPage(): JSX.Element {
               type="file"
               multiple
               className="hidden"
-              accept=".mp4,.webm,.gif,.png,.jpg,.jpeg,.mp3,.wav,.m4a,.json"
+              accept=".mp4,.webm,.gif,.png,.jpg,.jpeg,.mp3,.wav,.ogg,.m4a,.json"
               onChange={(e) => {
                 if (e.target.files?.length) void upload(e.target.files);
               }}
@@ -194,7 +222,7 @@ export default function EffectsPage(): JSX.Element {
                       </p>
                     </div>
                     <div className="flex gap-1.5">
-                      <Button size="sm" onClick={() => void apiPost('/api/animation/trigger', { trigger: rule.trigger })}>
+                      <Button size="sm" onClick={() => void apiPost('/api/animation/trigger', { trigger: rule.trigger, ruleId: rule.id })}>
                         預覽
                       </Button>
                       <Button size="sm" onClick={() => setEditing(editing === rule.id ? null : rule.id)}>
@@ -247,9 +275,12 @@ export default function EffectsPage(): JSX.Element {
                           onChange={(e) => void updateRule(rule.id, { matchGift: e.target.value })}
                         />
                       </Field>
+                      {rule.trigger === 'gift' && <Select label="這個禮物的音效" value={rule.soundAsset ?? ''}
+                        options={[{ value: '', label: '沿用送禮設定' }, ...soundOptions]}
+                        onChange={(soundAsset) => void updateRule(rule.id, { soundAsset })} />}
                       <Slider label="播放時間" value={rule.durationSec} min={1} max={20} onChange={(v) => void updateRule(rule.id, { durationSec: v })} suffix=" 秒" />
                       <Slider label="動畫大小" value={rule.scale} min={20} max={150} onChange={(v) => void updateRule(rule.id, { scale: v })} suffix="%" />
-                      <Slider label="動畫音量" value={rule.volume} min={0} max={100} onChange={(v) => void updateRule(rule.id, { volume: v })} suffix="%" />
+                      {!EFFECT_GROUPS.some((group) => group === rule.trigger) && <Slider label="規則音效音量" value={rule.volume} min={0} max={100} onChange={(v) => void updateRule(rule.id, { volume: v })} suffix="%" />}
                       <Slider label="觸發冷卻" value={rule.cooldownSec} min={0} max={300} onChange={(v) => void updateRule(rule.id, { cooldownSec: v })} suffix=" 秒" hint="避免同一觀眾連續觸發" />
                       <Slider label="送禮數量門檻" value={rule.minGiftCount} min={0} max={100} onChange={(v) => void updateRule(rule.id, { minGiftCount: v })} suffix=" 個" />
                       <Slider label="播放優先順序" value={rule.priority} min={0} max={100} onChange={(v) => void updateRule(rule.id, { priority: v })} hint="數字越大越優先" />

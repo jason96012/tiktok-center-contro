@@ -138,9 +138,9 @@ export default function VoicePage(): JSX.Element {
             <Toggle label="啟用語音朗讀" description="關閉後完全不出聲，其他功能不受影響" checked={tts.enabled} onChange={(v) => void patchSettings({ tts: { enabled: v } })} />
             <Toggle label="朗讀觀眾留言" checked={tts.readComments} onChange={(v) => void patchSettings({ tts: { readComments: v } })} />
             <Toggle label="唸出觀眾名稱" description="例如：「小明 說：你好」" checked={tts.readViewerNames} onChange={(v) => void patchSettings({ tts: { readViewerNames: v } })} />
-            <Toggle label="歡迎觀眾進場" checked={tts.welcomeEnabled} onChange={(v) => void patchSettings({ tts: { welcomeEnabled: v } })} />
+            <Toggle label="歡迎觀眾進場" checked={settings.effects.member.voice} onChange={(v) => void patchSettings({ effects: { member: { voice: v } } })} />
             <Toggle label="感謝追蹤" checked={tts.followThanksEnabled} onChange={(v) => void patchSettings({ tts: { followThanksEnabled: v } })} />
-            <Toggle label="感謝送禮" checked={tts.giftThanksEnabled} onChange={(v) => void patchSettings({ tts: { giftThanksEnabled: v } })} />
+            <Toggle label="感謝送禮" checked={settings.effects.gift.voice} onChange={(v) => void patchSettings({ effects: { gift: { voice: v } } })} />
             <Toggle label="過濾不雅字詞" checked={tts.filterProfanity} onChange={(v) => void patchSettings({ tts: { filterProfanity: v } })} />
             <Toggle label="指令留言不朗讀" description="避免觀眾用「點歌」等指令洗語音" checked={tts.skipCommands} onChange={(v) => void patchSettings({ tts: { skipCommands: v } })} />
           </div>

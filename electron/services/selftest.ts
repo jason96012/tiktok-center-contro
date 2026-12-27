@@ -375,6 +375,7 @@ async function checkOverlayRender(ctx: SelfTestContext): Promise<SelfTestCheck> 
 
   ctx.emit('overlay', 'animation', {
     id: probeId,
+    test: true,
     ruleName: '測試動畫',
     assetKind: 'builtin',
     builtin: 'gift-burst',

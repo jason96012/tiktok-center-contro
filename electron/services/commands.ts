@@ -119,6 +119,7 @@ export async function handleCommentCommand(event: LiveEvent, deps: CommandDeps):
       const song = songs[0]!;
       const withRequester: Song = {
         ...song,
+        alternatives: songs.slice(1, 5).map(({ videoId, title, channelTitle, durationSec, thumbnailUrl }) => ({ videoId, title, channelTitle, durationSec, thumbnailUrl })),
         requestedBy: viewer
           ? { uniqueId: viewer.uniqueId, nickname: viewer.nickname, isVip: Boolean(viewer.isVip) }
           : undefined,

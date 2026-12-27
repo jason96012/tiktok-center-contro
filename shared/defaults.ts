@@ -1,10 +1,10 @@
 import type { AppSettings, OverlayKind, OverlaySettings, TtsEngine } from './types.js';
 
-export const SETTINGS_SCHEMA_VERSION = 1;
+export const SETTINGS_SCHEMA_VERSION = 2;
 export const DEFAULT_PORT = 17777;
 
 export const APP_NAME = 'TikTok LIVE 智慧直播助手';
-export const APP_VERSION = '1.0.4';
+export const APP_VERSION = '1.0.5';
 
 const overlay = (partial: Partial<OverlaySettings> = {}): OverlaySettings => ({
   enabled: true,
@@ -97,6 +97,11 @@ export function createDefaultSettings(): AppSettings {
       comments: overlay({ x: 40, y: 480, w: 480, h: 900, fontScale: 95 }),
       notifications: overlay({ x: 40, y: 1560, w: 600, h: 240 })
     } as Record<OverlayKind, OverlaySettings>,
+    effects: {
+      member: { animation: true, sound: true, voice: true, soundAsset: 'builtin', volume: 60, maxSeconds: 5 },
+      vip_member: { animation: true, sound: true, voice: true, soundAsset: 'builtin', volume: 70, maxSeconds: 5 },
+      gift: { animation: true, sound: true, voice: true, soundAsset: 'builtin', volume: 80, maxSeconds: 5 }
+    },
     animations: [],
     vipViewers: [],
     adminViewers: [],

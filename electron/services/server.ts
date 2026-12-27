@@ -1,3 +1,4 @@
+import type { EffectGroup } from '../../shared/types.js';
 import { traceTikTok } from './tiktok-trace.js';
 import http from 'node:http';
 import fs from 'node:fs';
@@ -322,6 +323,7 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
       }
 
       if (pathname === '/audio-host.html') {
+        res.setHeader('referrer-policy', 'strict-origin-when-cross-origin');
         if (!isAudioToken(url.searchParams.get('t'))) {
           res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' }).end('音訊主機連結無效');
           return;
@@ -556,6 +558,9 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
         case '/api/status':
           json(200, { ok: true, status: runtime.status(), nowPlaying: runtime.nowPlayingState() });
           return;
+        case '/api/animation/status':
+          json(200, { ok: true, stats: animations.stats() });
+          return;
         case '/api/queue':
           json(200, { ok: true, queue: songQueue.snapshot() });
           return;
@@ -717,6 +722,7 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
           const result = songQueue.add(
             {
               ...songs[0]!,
+              alternatives: songs.slice(1, 5).map(({ videoId, title, channelTitle, durationSec, thumbnailUrl }) => ({ videoId, title, channelTitle, durationSec, thumbnailUrl })),
               requestedBy: uniqueId
                 ? {
                     uniqueId: sanitizeUniqueId(uniqueId),
@@ -805,12 +811,31 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
           return;
         }
         case '/api/animation/trigger': {
-          const { trigger, uniqueId, nickname } = body as { trigger?: string; uniqueId?: string; nickname?: string };
-          runtime.testAnimation(
+          const { trigger, uniqueId, nickname, ruleId } = body as { trigger?: string; uniqueId?: string; nickname?: string; ruleId?: string };
+          const id = runtime.testAnimation(
             trigger ?? 'member',
-            uniqueId ? { uniqueId: sanitizeUniqueId(uniqueId), nickname: sanitizeText(nickname ?? uniqueId, 40) } : undefined
+            uniqueId ? { uniqueId: sanitizeUniqueId(uniqueId), nickname: sanitizeText(nickname ?? uniqueId, 40) } : undefined,
+            ruleId
           );
-          json(200, { ok: true });
+          json(200, { ok: Boolean(id), id, message: id ? '已送出一次特效' : '特效已停用或佇列已滿' });
+          return;
+        }
+        case '/api/animation/stop-test': {
+          if (soak.isRunning()) soak.stop('已停止測試');
+          if (settings.get().tiktok.adapter === 'simulator') await simulator.disconnect();
+          animations.clearAll(true);
+          json(200, { ok: true, stats: animations.stats() });
+          return;
+        }
+        case '/api/animation/clear': {
+          animations.clearAll();
+          json(200, { ok: true, stats: animations.stats() });
+          return;
+        }
+        case '/api/effect/preview': {
+          const { group, ruleId } = body as { group: EffectGroup; ruleId?: string };
+          const ok = ['member','vip_member','gift'].includes(group) && runtime.testEffect(group, ruleId);
+          json(200, { ok, message: ok ? '已送出試聽' : !runtime.isAudioHostConnected() ? '音訊主機未連線' : '該音效已停用或找不到素材' });
           return;
         }
         case '/api/animation/rules': {
