@@ -313,7 +313,9 @@ test('整合：診斷與一鍵修復可用', async () => {
   assert.ok(report.body.report.checks.length >= 10);
   const repair = await api('/api/diagnostics/repair', { method: 'POST', body: {} });
   assert.equal(repair.body.ok, true);
-  assert.ok(repair.body.actions.length >= 3);
+  assert.ok(repair.body.actions.includes('已重新儲存設定'));
+  assert.ok(repair.body.actions.includes('已重新套用音訊設定'));
+  assert.ok(!repair.body.actions.some((action) => /清理.*語音|重建本機服務/.test(action)));
   const text = await api('/api/diagnostics/report', { method: 'POST', body: {} });
   assert.match(text.body.text, /診斷報告/);
   assert.ok(!/AIza[A-Za-z0-9_-]{10,}/.test(text.body.text), '報告不得包含金鑰');
