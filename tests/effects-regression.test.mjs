@@ -137,6 +137,7 @@ test('單次特效連續 100 次、循環 GIF 清除、音效獨立及停止測�
     assert.equal(stats.queued, 0);
     await page.clock.fastForward(20000);
     assert.equal(await layers.count(), 0);
+    assert.deepEqual(pageErrors, [], `瀏覽器發生未預期錯誤：${pageErrors.join('; ')}`);
   } catch (err) {
     mkdirSync(diagDir, { recursive: true });
     let status = null;

@@ -218,20 +218,6 @@ function playAnimation(animation: AnimationPayload): void {
     if (oldest) seenAnimations.delete(oldest);
   }
   reportStage(animation.id, 'received', { assetKind: animation.assetKind, builtin: animation.builtin ?? null });
-  // 若已有相同 ID 的舊圖層，先移除並清掉舊計時器，避免殘影
-  const existingLayer = stage.querySelector(`.anim-layer[data-anim-id="${CSS.escape(animation.id)}"]`);
-  if (existingLayer) existingLayer.remove();
-  const existingTimer = animationTimers.get(animation.id);
-  if (existingTimer) {
-    clearTimeout(existingTimer);
-    animationTimers.delete(animation.id);
-  }
-  const existingCleanup = animationCleanupTimers.get(animation.id);
-  if (existingCleanup) {
-    clearTimeout(existingCleanup);
-    animationCleanupTimers.delete(animation.id);
-  }
-
   const layer = document.createElement('div');
   layer.className = `anim-layer pos-${animation.position}`;
   layer.dataset.animId = animation.id;
