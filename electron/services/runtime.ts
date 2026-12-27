@@ -62,6 +62,8 @@ export class Runtime extends EventEmitter {
   private events: LiveEvent[] = [];
   private notifications: Array<{ id: string; text: string; at: number; kind: string }> = [];
   private defaultPool: Song[] = [];
+  private giftedViewers = new Set<string>();
+  private consecutiveInserts = 0;
   private poolCursor = 0;
   private unsubscribers: Array<() => void> = [];
   private musicDuckReason = 'music';
@@ -205,6 +207,8 @@ export class Runtime extends EventEmitter {
   async stop(): Promise<void> {
     if (!this.running) return;
     this.running = false;
+    this.giftedViewers.clear();
+    this.consecutiveInserts = 0;
     for (const off of this.unsubscribers) off();
     this.unsubscribers = [];
     try {
@@ -364,6 +368,13 @@ export class Runtime extends EventEmitter {
         break;
       case 'gift':
         if (event.viewer && event.gift) {
+          if ((event.gift.diamondCount ?? 0) > 0 && event.gift.repeatEnd !== false) {
+            if (this.giftedViewers.size >= 10_000) {
+              const oldest = this.giftedViewers.values().next().value;
+              if (oldest) this.giftedViewers.delete(oldest);
+            }
+            this.giftedViewers.add(event.viewer.uniqueId);
+          }
           songPermissions.recordGiftEvent({
             eventId: event.id,
             uniqueId: event.viewer.uniqueId,
@@ -410,11 +421,17 @@ export class Runtime extends EventEmitter {
     } as const;
     const permCmd = songPermissions.parseConfiguredCommand(comment)
       ?? (legacy.kind === 'none' ? null : { action: legacyActions[legacy.kind], argument: legacy.argument });
+    const policy = songPermissions.getSettings().queuePolicy;
+    let giftPriority = this.giftedViewers.has(event.viewer?.uniqueId ?? '');
     let queueMode: 'priority' | 'insert_now' | undefined;
     let commandComment = comment;
     if (permCmd && event.viewer) {
       const configured = songPermissions.getSettings().commands.find((entry) => entry.action === permCmd.action);
       if (configured?.enabled === false) return;
+      if (permCmd.action === 'insert_now' && this.nowPlaying.item && this.consecutiveInserts >= policy.maxConsecutiveInserts) {
+        this.notify('點歌', '已達連續插播上限');
+        return;
+      }
       const cooldown = songPermissions.checkCommandCooldown(event.viewer.uniqueId, permCmd.action);
       if (!cooldown.ok) {
         this.notify('點歌', `請於 ${cooldown.waitSec} 秒後重試`);
@@ -437,6 +454,7 @@ export class Runtime extends EventEmitter {
         this.notify('權限拒絕', `${event.viewer.nickname}：${decision.reason}`);
         return;
       }
+      giftPriority ||= decision.code === 'GIFT_GRANT';
       const reply = (text: string) => {
         this.speak(text, 'system');
         this.notify('指令回應', text);
@@ -530,6 +548,8 @@ export class Runtime extends EventEmitter {
       lookupVideo: (videoId) => youtube.lookupVideo(videoId),
       addToQueue: (song) => {
         const result = songQueue.add(song, {
+          policy,
+          giftPriority,
           autoApprove: s.youtube.autoApprove,
           vipPriority: s.youtube.vipPriority,
           maxPerUser: s.youtube.maxPerUser,
@@ -547,7 +567,10 @@ export class Runtime extends EventEmitter {
         if (!result.ok) return { ok: false, message: result.reason };
         if (queueMode && !result.needsApproval) {
           songQueue.playNext(result.item.id);
-          if (queueMode === 'insert_now' && this.nowPlaying.item) this.skipCurrent('即時插播');
+          if (queueMode === 'insert_now' && this.nowPlaying.item) {
+            this.consecutiveInserts += 1;
+            this.skipCurrent('即時插播');
+          }
         }
         return { ok: true, message: result.message, needsApproval: result.needsApproval };
       },
@@ -704,7 +727,7 @@ export class Runtime extends EventEmitter {
     this.triedCandidates.clear();
     const s = settings.get();
     let item: QueueItem | null = songQueue.takeNext(s.youtube.enabled);
-    if (!item && s.youtube.enabled && allowDefault && this.defaultPool.length > 0) {
+    if (!item && s.youtube.enabled && allowDefault && songPermissions.getSettings().queuePolicy.fallbackPlaylistEnabled && this.defaultPool.length > 0) {
       const song = this.defaultPool[this.poolCursor % this.defaultPool.length]!;
       this.poolCursor += 1;
       const added = songQueue.add(
@@ -914,6 +937,7 @@ export class Runtime extends EventEmitter {
         break;
       }
       case 'music.ended': {
+        this.consecutiveInserts = 0;
         songQueue.markFinished('played');
         this.nowPlaying = { ...this.nowPlaying, item: null, status: 'idle' };
         this.broadcastNowPlaying();

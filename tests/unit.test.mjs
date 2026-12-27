@@ -167,6 +167,28 @@ test('queue: 正常加入、VIP 優先、順序正確', () => {
   assert.equal(snapshot.items[0].priority, 100);
 });
 
+test('queue: 正式觀眾佇列套用公平輪播、審核及送禮優先', () => {
+  const configured = new kit.SongPermissionEngine().getSettings().queuePolicy;
+  const queue = new kit.SongQueue();
+  queue.clearQueue(false);
+  const makeRequest = (videoId, uniqueId, isVip = false) =>
+    makeSong(videoId, { requestedBy: { uniqueId, nickname: uniqueId, isVip } });
+  const fair = makeRules({ policy: { ...configured, mode: 'fair_round_robin', userCooldownSec: 0, requireApproval: true } });
+  assert.ok(queue.add(makeRequest('abcdefghi01', 'a'), fair).needsApproval);
+  assert.ok(queue.add(makeRequest('abcdefghi02', 'a'), fair).ok);
+  assert.ok(queue.add(makeRequest('abcdefghi03', 'b'), fair).ok);
+  assert.equal(queue.add(makeRequest('abcdefghi04', 'a'), fair).code, 'LIMIT_REACHED');
+  assert.deepEqual(queue.snapshot().items.map((item) => item.requestedBy.uniqueId), ['a', 'b', 'a']);
+  assert.equal(queue.takeNext(), null);
+
+  queue.clearQueue(false);
+  const gift = makeRules({ policy: { ...configured, mode: 'gift_first', userCooldownSec: 0 } });
+  assert.ok(queue.add(makeRequest('abcdefghi05', 'usual'), gift).ok);
+  assert.ok(queue.add(makeRequest('abcdefghi06', 'gift'), { ...gift, giftPriority: true }).ok);
+  assert.equal(queue.takeNext()?.requestedBy.uniqueId, 'gift');
+  queue.clearQueue(false);
+});
+
 test('queue: 重複歌曲被過濾', () => {
   const queue = new kit.SongQueue();
   queue.load();

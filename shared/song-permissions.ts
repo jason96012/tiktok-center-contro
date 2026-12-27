@@ -172,7 +172,7 @@ export const DEFAULT_SONG_PERMISSION_SETTINGS: SongPermissionSettings = {
   giftUnlockEnabled: false,
   giftUnlockRules: [],
   queuePolicy: {
-    mode: 'fifo',
+    mode: 'vip_first',
     globalMax: 50,
     maxPerUser: 3,
     userCooldownSec: 10,
