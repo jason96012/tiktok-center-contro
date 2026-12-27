@@ -25,11 +25,99 @@ export default function PlayerPage(): JSX.Element {
     toast({ kind: result.ok ? 'ok' : 'warn', title: result.ok ? `已加入本機音樂：${title}` : '無法加入', detail: result.message });
   };
   const [volume, setVolume] = useState(settings?.youtube.musicVolume ?? 70);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searching, setSearching] = useState(false);
+  const [searchError, setSearchError] = useState('');
+  const [searchResults, setSearchResults] = useState<Array<{ videoId: string; title: string; channelTitle?: string; durationSec?: number; thumbnailUrl?: string }>>([]);
+
+  const runSearch = async (): Promise<void> => {
+    const q = searchQuery.trim();
+    if (!q) return;
+    setSearching(true);
+    setSearchError('');
+    try {
+      const res = await apiPost<{ ok: boolean; source?: string; data?: unknown; songs?: Array<{ videoId: string; title: string; channelTitle?: string; durationSec?: number; thumbnailUrl?: string }>; errorCode?: string; error?: string }>('/api/music/search', { query: q });
+      if (!res.ok) {
+        setSearchResults([]);
+        setSearchError(res.error || res.errorCode || '搜尋失敗，請確認 Pear Desktop 已啟動或稍後再試');
+        return;
+      }
+      if (Array.isArray(res.songs) && res.songs.length > 0) {
+        setSearchResults(res.songs);
+        return;
+      }
+      const rawList = Array.isArray(res.data)
+        ? res.data
+        : ((res.data as { items?: unknown[]; results?: unknown[] } | undefined)?.items
+          ?? (res.data as { results?: unknown[] } | undefined)?.results
+          ?? []);
+      const mapped = rawList
+        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+        .map((rec) => ({
+          videoId: typeof rec.videoId === 'string' ? rec.videoId : '',
+          title: typeof rec.title === 'string' ? rec.title : q,
+          channelTitle: typeof rec.artist === 'string' ? rec.artist : (typeof rec.author === 'string' ? rec.author : 'Pear Desktop'),
+          durationSec: typeof rec.durationSec === 'number' ? rec.durationSec : (typeof rec.duration === 'number' ? rec.duration : undefined),
+          thumbnailUrl: typeof rec.thumbnail === 'string' ? rec.thumbnail : undefined
+        }))
+        .filter((s) => /^[A-Za-z0-9_-]{11}$/.test(s.videoId));
+      setSearchResults(mapped);
+      if (mapped.length === 0) setSearchError('找不到符合的歌曲，請換個關鍵字再試');
+    } catch (err) {
+      setSearchError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSearching(false);
+    }
+  };
+
+  const addSearchedSong = async (videoId: string, title: string): Promise<void> => {
+    const res = await apiPost<{ ok: boolean; message?: string }>('/api/queue/add', { videoId });
+    toast({ kind: res.ok ? 'ok' : 'warn', title: res.ok ? `已加入佇列：${title}` : '無法加入', detail: res.message });
+  };
 
   const item = nowPlaying?.item;
 
   return (
     <div>
+      <Card
+        title="關鍵字搜尋點歌（免 API Key）"
+        description="與 TikTok 觀眾共用同一套搜尋服務（優先 Pear Desktop）與唯一播放佇列"
+      >
+        <div className="flex flex-wrap gap-2">
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter') void runSearch(); }}
+            placeholder="輸入歌名或歌手，例如：周杰倫 晴天"
+            className="flex-1 min-w-[220px] rounded-xl border border-white/10 bg-white/[0.04] px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500"
+          />
+          <Button disabled={searching} onClick={() => void runSearch()}>
+            {searching ? '搜尋中…' : '搜尋歌曲'}
+          </Button>
+        </div>
+        {searchError && <p className="mt-2 text-xs text-amber-300">{searchError}</p>}
+        {searchResults.length > 0 && (
+          <ul className="mt-3 space-y-1.5">
+            {searchResults.slice(0, 10).map((song) => (
+              <li key={song.videoId} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.07] bg-white/[0.03] px-3 py-2">
+                <div className="flex items-center gap-3 min-w-0">
+                  {song.thumbnailUrl && <img src={song.thumbnailUrl} alt="" className="h-9 w-12 rounded object-cover" />}
+                  <div className="min-w-0">
+                    <div className="truncate text-[12.5px] font-medium text-slate-100">{song.title}</div>
+                    <div className="text-[11px] text-slate-400">
+                      {song.channelTitle ?? '未知歌手'}{song.durationSec ? ` · ${formatDuration(song.durationSec)}` : ''}
+                    </div>
+                  </div>
+                </div>
+                <Button size="sm" variant="ghost" onClick={() => void addSearchedSong(song.videoId, song.title)}>
+                  加入佇列
+                </Button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Card>
       <Card
         title="本機音樂（合規的背景音樂）"
         description="需要純背景音樂、不想用 YouTube 時，請用這個：播放你自己的授權音樂檔，不經 YouTube、也沒有播放器規範問題"
