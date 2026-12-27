@@ -22,6 +22,7 @@ import type { ServerHandle } from './services/server.js';
 
 let mainWindow: BrowserWindow | null = null;
 let audioWindow: BrowserWindow | null = null;
+let youtubeFallbackWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let server: ServerHandle | null = null;
 let appUrl = '';
@@ -161,6 +162,48 @@ function createAudioWindow(): void {
   });
   window.setMenuBarVisibility(false);
 }
+
+/**
+ * 程式內建 YouTube 官方網頁播放備援視窗（合規處理 Error 101 / 150）。
+ * 保持 sandbox / contextIsolation / webSecurity 開啟，不下載、不繞過任何限制。
+ */
+function openYouTubeFallbackWindow(videoId: string, title: string): void {
+  if (!/^[A-Za-z0-9_-]{11}$/.test(videoId)) return;
+  const watchUrl = `https://www.youtube.com/watch?v=${videoId}`;
+  if (!youtubeFallbackWindow || youtubeFallbackWindow.isDestroyed()) {
+    youtubeFallbackWindow = new BrowserWindow({
+      width: 854,
+      height: 520,
+      minWidth: 420,
+      minHeight: 300,
+      backgroundColor: '#0f0f0f',
+      title: `YouTube 官方播放器 - ${title}`,
+      autoHideMenuBar: true,
+      webPreferences: {
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        webSecurity: true
+      }
+    });
+    youtubeFallbackWindow.webContents.setWindowOpenHandler(({ url }) => {
+      if (/^https?:\/\//.test(url)) void shell.openExternal(url);
+      return { action: 'deny' };
+    });
+    youtubeFallbackWindow.on('closed', () => {
+      youtubeFallbackWindow = null;
+    });
+  } else {
+    youtubeFallbackWindow.setTitle(`YouTube 官方播放器 - ${title}`);
+    youtubeFallbackWindow.show();
+  }
+  void youtubeFallbackWindow.loadURL(watchUrl);
+  logger.info('music', `已於程式內建官方視窗開啟：${watchUrl}`);
+}
+
+runtime.on('youtube.fallback', (payload: { videoId: string; title: string }) => {
+  if (!quitting) openYouTubeFallbackWindow(payload.videoId, payload.title);
+});
 
 function createTray(): void {
   const iconPath = path.join(__dirname, '..', 'web', 'icon.png');
