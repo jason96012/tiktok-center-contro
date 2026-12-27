@@ -36,3 +36,12 @@ jobs:
 
       - name: 執行 Playwright Chromium 特效回歸測試
         run: node --test tests/effects-regression.test.mjs
+
+      - name: 上傳失敗診斷產物
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: effects-diagnostics
+          path: reports/effects-diagnostics
+          if-no-files-found: ignore
+          retention-days: 14

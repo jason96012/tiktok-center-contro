@@ -104,6 +104,7 @@ export class Runtime extends EventEmitter {
     animations.on('cleared', (data: { ids: string[]; testOnly: boolean }) => {
       this.emitMessage({ target: 'overlay', type: 'animation.clear', data });
       this.emitMessage({ target: 'audio', type: 'effect.stop', data: data.testOnly ? { testOnly: true } : { all: true } });
+      this.pushStatus();
     });
     settings.on('changed', (next: AppSettings) => {
       const groups = Object.entries(next.effects).filter(([, profile]) => !profile.sound || profile.soundAsset === 'none').map(([group]) => group);
@@ -123,11 +124,6 @@ export class Runtime extends EventEmitter {
       if (payload.reason !== 'ended') this.emitMessage({ target: 'overlay', type: 'animation.remove', data: { id: payload.id } });
       this.pushStatus();
       void payload;
-    });
-
-    animations.on('cleared', () => {
-      this.emitMessage({ target: 'overlay', type: 'animation.clear', data: {} });
-      this.pushStatus();
     });
   }
 
