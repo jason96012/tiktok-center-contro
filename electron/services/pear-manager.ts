@@ -25,9 +25,12 @@ export function pearCacheDir(): string {
   return path.join(dataRoot(), 'pear-desktop');
 }
 
+function pearProfileDir(): string {
+  return path.join(dataRoot(), 'pear-profile', 'YouTube Music');
+}
+
 export function ensurePearApiServerConfig(videoId?: string): string | undefined {
-  const appData = path.join(dataRoot(), 'pear-profile');
-  const cfgDir = path.join(appData, 'YouTube Music');
+  const cfgDir = pearProfileDir();
   const cfgFile = path.join(cfgDir, 'config.json');
   const tokenFile = path.join(dataRoot(), 'pear-api-token.json');
   let token = '';
@@ -266,10 +269,8 @@ export class PearProcessManager {
     const exe = this.resolveExecutable();
     if (!exe || this.stopping) return false;
     try {
-      const child = spawn(exe, [], {
-        stdio: 'ignore',
-        windowsHide: true,
-        env: { ...process.env, APPDATA: path.join(dataRoot(), 'pear-profile') }
+      const child = spawn(exe, [`--user-data-dir=${pearProfileDir()}`], {
+        stdio: 'ignore', windowsHide: true
       });
       this.child = child;
       child.once('error', (error) => {
@@ -310,9 +311,21 @@ export class PearProcessManager {
 
   async openVideo(videoId: string, signal: AbortSignal): Promise<boolean> {
     if (!/^[\w-]{11}$/.test(videoId) || signal.aborted || !this.child) return false;
+    if (!await this.stopAndWait()) return false;
+    if (signal.aborted) return false;
+    const cancel = () => this.stop();
+    signal.addEventListener('abort', cancel, { once: true });
+    try {
+      return await this.start(videoId);
+    } finally {
+      signal.removeEventListener('abort', cancel);
+    }
+  }
+
+  private async stopAndWait(): Promise<boolean> {
     const child = this.child;
     const startup = this.startup;
-    const exited = new Promise<boolean>((resolve) => {
+    const exited = !child || child.exitCode !== null ? Promise.resolve(true) : new Promise<boolean>((resolve) => {
       const timer = setTimeout(() => {
         child.off('exit', onExit);
         resolve(false);
@@ -324,16 +337,9 @@ export class PearProcessManager {
       child.once('exit', onExit);
     });
     this.stop();
-    if (!await exited) return false;
+    const closed = await exited;
     await startup;
-    if (signal.aborted) return false;
-    const cancel = () => this.stop();
-    signal.addEventListener('abort', cancel, { once: true });
-    try {
-      return await this.start(videoId);
-    } finally {
-      signal.removeEventListener('abort', cancel);
-    }
+    return closed;
   }
 
   private startHealthCheck(): void {
@@ -365,9 +371,9 @@ export class PearProcessManager {
 
   /** 一鍵修復 Pear Desktop：重建 API 設定、重設異常狀態並嘗試重新啟動 */
   async repair(): Promise<{ ok: boolean; status: PearManagerStatus; message: string }> {
-    const pending = this.startup;
-    this.stop();
-    await pending;
+    if (!await this.stopAndWait()) {
+      return { ok: false, status: this.status(), message: '等待舊播放器結束逾時，請稍後再試' };
+    }
     this.restarts = 0;
     this.lastError = undefined;
     this.verifiedExecutable = null;
