@@ -15,8 +15,6 @@ files:
 extraResources:
   - from: resources/default-assets
     to: default-assets
-  - from: resources/pear-desktop
-    to: pear-desktop
   - from: docs
     to: docs
   - from: tools
