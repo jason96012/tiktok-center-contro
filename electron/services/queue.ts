@@ -221,7 +221,8 @@ export class SongQueue extends EventEmitter {
   replaceCurrentVideo(candidate: NonNullable<Song['alternatives']>[number]): QueueItem | null {
     const current = this.current();
     if (!current) return null;
-    Object.assign(current, candidate, { status: 'loading' });
+    const { videoId, title, channelTitle, durationSec, thumbnailUrl } = candidate;
+    Object.assign(current, { videoId, title, channelTitle, durationSec, thumbnailUrl, status: 'loading' });
     this.persist();
     return current;
   }
