@@ -26,6 +26,8 @@ let tray: Tray | null = null;
 let server: ServerHandle | null = null;
 let appUrl = '';
 let quitting = false;
+let audioRecoveryTimer: NodeJS.Timeout | undefined;
+let audioRecoveryAttempts = 0;
 
 // 音訊主機需要在沒有使用者手勢的情況下播放語音（直播場景必須）
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
@@ -109,6 +111,19 @@ function createMainWindow(): void {
   });
 }
 
+function scheduleAudioRecovery(): void {
+  if (quitting || !server || audioRecoveryTimer) return;
+  if (audioRecoveryAttempts >= 3) {
+    logger.warn('main', '音訊視窗重新啟動三次仍未恢復，請重新啟動直播助手');
+    return;
+  }
+  audioRecoveryAttempts += 1;
+  audioRecoveryTimer = setTimeout(() => {
+    audioRecoveryTimer = undefined;
+    if (!quitting && !audioWindow) createAudioWindow();
+  }, 1500 * audioRecoveryAttempts);
+}
+
 function createAudioWindow(): void {
   /**
    * 音樂播放器視窗「必須可見」：
@@ -130,11 +145,22 @@ function createAudioWindow(): void {
       backgroundThrottling: false
     }
   });
-  void audioWindow.loadURL(`http://127.0.0.1:${server?.port}/audio-host.html?t=${server?.audioToken}`);
-  audioWindow.setMenuBarVisibility(false);
-  audioWindow.on('closed', () => {
-    audioWindow = null;
+  const window = audioWindow;
+  const stable = setTimeout(() => {
+    if (runtime.isAudioHostConnected()) audioRecoveryAttempts = 0;
+  }, 30_000);
+  window.webContents.on('render-process-gone', () => {
+    if (!quitting && !window.isDestroyed()) window.destroy();
   });
+  window.on('closed', () => {
+    clearTimeout(stable);
+    audioWindow = null;
+    scheduleAudioRecovery();
+  });
+  void window.loadURL(`http://127.0.0.1:${server?.port}/audio-host.html?t=${server?.audioToken}`).catch(() => {
+    if (!quitting && !window.isDestroyed()) window.destroy();
+  });
+  window.setMenuBarVisibility(false);
 }
 
 function createTray(): void {
@@ -248,6 +274,7 @@ if (!app.requestSingleInstanceLock()) {
 
   app.on('before-quit', () => {
     quitting = true;
+    if (audioRecoveryTimer) clearTimeout(audioRecoveryTimer);
     shutdown();
   });
 }

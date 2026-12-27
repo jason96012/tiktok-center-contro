@@ -54,6 +54,7 @@ class SettingsService extends EventEmitter {
     s.reduceMotion = Boolean(s.reduceMotion);
 
     // TikTok
+    s.tiktok.eventDiagnostics = s.tiktok.eventDiagnostics === true;
     s.tiktok.username = sanitizeUniqueId(s.tiktok.username);
     s.tiktok.adapter = s.tiktok.adapter === 'simulator' ? 'simulator' : 'connector';
 

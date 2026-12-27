@@ -59,8 +59,17 @@ export default function EventsPage(): JSX.Element {
         }
       />
 
+      <Card title="真實 TikTok 事件接收" description="以目前連線工作階段的接收器計數為準。">
+        <div className="grid gap-2 sm:grid-cols-3">
+          {Object.entries({ member: '進場', chat: '留言', gift: '送禮', like: '按讚', follow: '追蹤', share: '分享', roomUser: '觀看人數', streamEnd: '直播結束', disconnected: '斷線' }).map(([key, title]) => {
+            const entry = status?.tiktok.reception?.[key];
+            return <Stat key={key} label={title} value={entry?.count ?? 0}
+              hint={entry ? `最後接收 ${new Date(entry.lastReceivedAt).toLocaleTimeString('zh-TW')}` : '尚未收到'} />;
+          })}
+        </div>
+      </Card>
       <div className="mb-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <Stat label="目前觀看人數" value={status?.tiktok.viewerCount ?? 0} hint={status?.tiktok.detail} />
+        <Stat label="目前觀看人數" value={status?.tiktok.viewerCount ?? '尚未取得'} hint={status?.tiktok.detail} />
         <Stat label="進場次數" value={counts.member} hint="自本次啟動累計" />
         <Stat label="留言數" value={counts.comment} />
         <Stat label="送禮／追蹤" value={`${counts.gift} / ${counts.follow}`} />

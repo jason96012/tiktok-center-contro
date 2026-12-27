@@ -104,7 +104,7 @@ export default function HomePage(): JSX.Element {
         )}
 
         <div className="mt-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          <Stat label="目前觀看人數" value={status?.tiktok.viewerCount ?? 0} hint={status?.tiktok.detail} />
+          <Stat label="目前觀看人數" value={status?.tiktok.viewerCount ?? '尚未取得'} hint={status?.tiktok.detail} />
           <Stat label="待播歌單" value={queue.items.filter((i) => i.status === 'queued').length} hint="包含審核中" />
           <Stat
             label="今日可搜尋次數"

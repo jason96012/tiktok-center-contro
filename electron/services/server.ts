@@ -1,3 +1,4 @@
+import { traceTikTok } from './tiktok-trace.js';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -168,7 +169,7 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
       });
       ws.on('error', () => {
         clients.delete(client);
-        if (client.role === 'audio') runtime.setAudioHostConnected(false);
+        if (client.role === 'audio') runtime.setAudioHostConnected(Array.from(clients).some((c) => c.role === 'audio'));
         runtime.setOverlayClients(Array.from(clients).filter((c) => c.role === 'overlay').length);
       });
       ws.send(JSON.stringify({ type: 'hello', data: { role: client.role, version: APP_VERSION } }));
@@ -191,9 +192,17 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
 
   function broadcast(target: 'ui' | 'overlay' | 'audio', type: string, data?: unknown): void {
     const payload = JSON.stringify({ type, data });
+    let delivered = 0;
     for (const client of clients) {
       if (client.role !== target) continue;
-      if (client.socket.readyState === 1) client.socket.send(payload);
+      if (client.socket.readyState === 1) {
+        client.socket.send(payload);
+        delivered += 1;
+      }
+    }
+    if (target === 'ui' && type === 'event') {
+      const event = data as { source?: string; type: string };
+      if (event.source === 'tiktok') traceTikTok(delivered ? 'ws.sent' : 'ws.no-client', event.type);
     }
   }
 

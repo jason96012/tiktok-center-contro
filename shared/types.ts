@@ -70,7 +70,13 @@ export type ConnectionState =
 export type TtsEngine = 'edge' | 'google' | 'azure' | 'windows' | 'webspeech';
 export type TikTokAdapterKind = 'connector' | 'simulator';
 
+export interface TikTokEventReception {
+  count: number;
+  lastReceivedAt: number;
+}
+
 export interface TikTokSettings {
+  eventDiagnostics: boolean;
   username: string;
   enabled: boolean;
   adapter: TikTokAdapterKind;
@@ -282,7 +288,7 @@ export interface ServiceHealthDetail {
 }
 
 export interface ServiceStatus {
-  tiktok: { state: ConnectionState; health: ServiceHealth; detail: string; viewerCount: number; liveStartedAt?: number };
+  tiktok: { state: ConnectionState; health: ServiceHealth; detail: string; viewerCount?: number; liveStartedAt?: number; reception?: Record<string, TikTokEventReception> };
   youtube: { state: ConnectionState; health: ServiceHealth; detail: string; quotaUsed: number; quotaLimit: number; quotaResetAt: string };
   tts: { state: ConnectionState; health: ServiceHealth; detail: string; engine: TtsEngine; queueLength: number };
   obs: { state: ConnectionState; health: ServiceHealth; detail: string; sceneName: string };

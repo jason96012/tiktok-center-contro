@@ -1,4 +1,4 @@
-import type { ConnectionState } from '../../shared/types.js';
+import type { ConnectionState, TikTokEventReception } from '../../shared/types.js';
 
 /**
  * TikTok 事件來源 Adapter 介面
@@ -9,7 +9,8 @@ import type { ConnectionState } from '../../shared/types.js';
 export interface AdapterStatus {
   state: ConnectionState;
   detail: string;
-  viewerCount: number;
+  viewerCount?: number;
+  reception?: Record<string, TikTokEventReception>;
   liveStartedAt?: number;
   lastEventAt?: number;
 }

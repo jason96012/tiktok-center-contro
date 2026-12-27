@@ -1,3 +1,5 @@
+import { traceTikTok } from '../services/tiktok-trace.js';
+import { readTikTokComment, readTikTokViewerCount } from './tiktok-fields.js';
 import type { AdapterStatus, TikTokAdapter } from './tiktok-types.js';
 import { bus, makeEventId } from '../services/bus.js';
 import { logger } from '../services/logger.js';
@@ -36,7 +38,9 @@ export class TikTokConnectorAdapter implements TikTokAdapter {
   private username = '';
   private currentState: ConnectionState = 'idle';
   private detail = '尚未連線';
-  private viewerCount = 0;
+  private viewerCount?: number;
+  private reception: NonNullable<AdapterStatus['reception']> = {};
+  private generation = 0;
   private liveStartedAt?: number;
   private lastEventAt?: number;
   private statusHandlers = new Set<(s: AdapterStatus) => void>();
@@ -44,6 +48,7 @@ export class TikTokConnectorAdapter implements TikTokAdapter {
   private stopped = true;
   private heartbeatTimer: NodeJS.Timeout | null = null;
   private reconnectTimer: NodeJS.Timeout | null = null;
+  private receptionTimer: NodeJS.Timeout | null = null;
   private breaker = new CircuitBreaker('tiktok', 5, 60_000);
 
   status(): AdapterStatus {
@@ -51,6 +56,7 @@ export class TikTokConnectorAdapter implements TikTokAdapter {
       state: this.currentState,
       detail: this.detail,
       viewerCount: this.viewerCount,
+      reception: { ...this.reception },
       liveStartedAt: this.liveStartedAt,
       lastEventAt: this.lastEventAt
     };
@@ -68,6 +74,11 @@ export class TikTokConnectorAdapter implements TikTokAdapter {
   private setState(state: ConnectionState, detail: string): void {
     this.currentState = state;
     this.detail = detail;
+    this.publishStatus();
+    logger.info('tiktok', `連線狀態：${state}`);
+  }
+
+  private publishStatus(): void {
     const snapshot = this.status();
     for (const handler of this.statusHandlers) {
       try {
@@ -76,7 +87,6 @@ export class TikTokConnectorAdapter implements TikTokAdapter {
         /* noop */
       }
     }
-    logger.info('tiktok', `${state}：${detail}`);
   }
 
   private async loadModule(): Promise<AnyRecord> {
@@ -114,7 +124,7 @@ export class TikTokConnectorAdapter implements TikTokAdapter {
       if (text.includes('offline') || text.includes("isn't live")) {
         return { exists: true, isLive: false, detail: '帳號存在，但目前沒有直播' };
       }
-      logger.warn('tiktok', `檢查帳號狀態失敗：${String(err)}`);
+      logger.warn('tiktok', '檢查帳號狀態失敗');
       return { exists: false, isLive: false, detail: 'E_TIKTOK_CONNECT_FAILED' };
     }
   }
@@ -122,7 +132,16 @@ export class TikTokConnectorAdapter implements TikTokAdapter {
   async connect(username: string): Promise<void> {
     const uid = sanitizeUniqueId(username);
     if (!uid) throw new Error('請先輸入 TikTok 使用者名稱');
+    const cleanup = this.disconnect();
+    const generation = this.generation;
+    await cleanup;
+    if (generation !== this.generation) return;
     this.username = uid;
+    this.reception = {};
+    this.liveStartedAt = undefined;
+    this.lastEventAt = undefined;
+    this.reconnectAttempt = 0;
+    this.breaker.reset();
     this.stopped = false;
     this.breaker.assertClosed();
     await this.openConnection();
@@ -130,8 +149,11 @@ export class TikTokConnectorAdapter implements TikTokAdapter {
 
   private async openConnection(): Promise<void> {
     if (this.stopped) return;
+    const generation = this.generation;
+    this.viewerCount = undefined;
     this.setState('connecting', '正在連線 TikTok 直播間…');
     const mod = await this.loadModule();
+    if (this.stopped || generation !== this.generation) return;
     const Ctor = mod.TikTokLiveConnection as new (u: string, o?: AnyRecord) => NonNullable<TikTokConnectorAdapter['conn']>;
     const EventEnum = (mod.WebcastEvent ?? {}) as Record<string, string>;
     const ControlEnum = (mod.ControlEvent ?? {}) as Record<string, string>;
@@ -148,6 +170,7 @@ export class TikTokConnectorAdapter implements TikTokAdapter {
       await withRetry(
         async () => {
           this.breaker.assertClosed();
+          if (this.stopped || this.conn !== conn) throw new Error('connection cancelled');
           return conn.connect();
         },
         {
@@ -157,18 +180,19 @@ export class TikTokConnectorAdapter implements TikTokAdapter {
           label: 'tiktok',
           shouldRetry: (err) => {
             const text = String((err as Error)?.message ?? err).toLowerCase();
-            return !text.includes('user_not_found') && !text.includes('offline') && !text.includes('isn\'t live');
+            return this.conn === conn && !this.stopped && !text.includes('user_not_found') && !text.includes('offline') && !text.includes('isn\'t live');
           }
         }
       );
 
+      if (this.stopped || generation !== this.generation) return;
       this.breaker.success();
       this.reconnectAttempt = 0;
       this.liveStartedAt = Date.now();
       this.setState('connected', `已連線 @${this.username} 的直播間`);
       this.startHeartbeat();
     } catch (err) {
-      this.handleConnectFailure(err);
+      if (!this.stopped && generation === this.generation) this.handleConnectFailure(err);
     }
   }
 
@@ -195,37 +219,39 @@ export class TikTokConnectorAdapter implements TikTokAdapter {
 
   private scheduleReconnect(fixedDelay: number | undefined, detail: string): void {
     if (this.stopped) return;
+    if (this.reconnectTimer) return;
+    this.viewerCount = undefined;
+    this.stopHeartbeat();
     this.reconnectAttempt += 1;
     const base = fixedDelay ?? Math.min(30_000, 1000 * 2 ** Math.min(this.reconnectAttempt, 4));
     const delay = base + Math.round(base * 0.2 * Math.random());
     this.setState('reconnecting', `${detail}（第 ${this.reconnectAttempt} 次，${Math.round(delay / 1000)} 秒後）`);
-    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    const generation = this.generation;
     this.reconnectTimer = setTimeout(async () => {
       this.reconnectTimer = null;
       if (this.stopped) return;
       try {
         await this.cleanupConnection();
-        await this.openConnection();
+        if (generation === this.generation && !this.stopped) await this.openConnection();
       } catch (err) {
-        logger.warn('tiktok', `重連失敗：${String(err)}`);
-        this.handleConnectFailure(err);
+        if (generation === this.generation && !this.stopped) this.handleConnectFailure(err);
       }
     }, delay);
   }
 
   private startHeartbeat(): void {
     this.stopHeartbeat();
-    this.lastEventAt = Date.now();
     this.heartbeatTimer = setInterval(() => {
       if (this.stopped || this.currentState !== 'connected') return;
-      const idleMs = Date.now() - (this.lastEventAt ?? Date.now());
+      const idleMs = Date.now() - (this.lastEventAt ?? this.liveStartedAt ?? Date.now());
       if (idleMs > HEARTBEAT_TIMEOUT_MS) {
         logger.warn('tiktok', `超過 ${Math.round(idleMs / 1000)} 秒沒有收到任何事件，進行心跳檢查`);
-        this.lastEventAt = Date.now();
+        const conn = this.conn;
         // 先確認是否還開播；已結束則停止，否則重連
-        this.conn
+        conn
           ?.fetchIsLive?.(this.username)
           .then((isLive) => {
+            if (this.stopped || this.conn !== conn) return;
             if (!isLive) {
               this.publishLiveEnd('直播已結束');
               this.stopped = true;
@@ -234,7 +260,9 @@ export class TikTokConnectorAdapter implements TikTokAdapter {
               this.scheduleReconnect(1000, '重新建立連線');
             }
           })
-          .catch(() => this.scheduleReconnect(undefined, '重新建立連線'));
+          .catch(() => {
+            if (this.conn === conn) this.scheduleReconnect(undefined, '重新建立連線');
+          });
       }
     }, 30_000);
   }
@@ -253,7 +281,7 @@ export class TikTokConnectorAdapter implements TikTokAdapter {
       ts: Date.now(),
       source: 'tiktok'
     };
-    this.viewerCount = 0;
+    this.viewerCount = undefined;
     bus.publish(event);
     logger.info('tiktok', `直播結束事件：${reason}`);
   }
@@ -266,11 +294,12 @@ export class TikTokConnectorAdapter implements TikTokAdapter {
     const on = (enumKey: string, fallback: string, handler: (data: AnyRecord) => void) => {
       const name = EventEnum[enumKey] ?? fallback;
       conn.on(name, (...args: unknown[]) => {
-        this.lastEventAt = Date.now();
+        if (this.conn !== conn || this.stopped) return;
+        this.recordReception(name);
         try {
           handler((args[0] ?? {}) as AnyRecord);
         } catch (err) {
-          logger.warn('tiktok', `事件處理失敗（${name}）：${String(err)}`);
+          traceTikTok('adapter.error', name);
         }
       });
     };
@@ -291,8 +320,21 @@ export class TikTokConnectorAdapter implements TikTokAdapter {
       this.setState('disconnected', '直播已結束');
     });
 
+    const decodedTypes = new Map([
+      ['WebcastChatMessage', 'chat'], ['WebcastRoomUserSeqMessage', 'roomUser'],
+      ['WebcastMemberMessage', 'member'], ['WebcastLikeMessage', 'like'],
+      ['WebcastGiftMessage', 'gift'], ['WebcastSocialMessage', 'social'],
+      ['WebcastControlMessage', 'controlMessage']
+    ]);
+    conn.on(ControlEnum.DECODED_DATA ?? 'decodedData', (method) => {
+      if (this.conn !== conn || this.stopped || typeof method !== 'string') return;
+      const type = decodedTypes.get(method);
+      if (type) traceTikTok('connector.decoded', type);
+    });
+
     const controlName = ControlEnum.CONNECTED ?? 'connected';
     conn.on(controlName, () => {
+      if (this.conn !== conn || this.stopped) return;
       this.liveStartedAt = this.liveStartedAt ?? Date.now();
       const liveEvent: LiveEvent = {
         id: makeEventId(['live_start', this.username, Math.floor(Date.now() / 5000)]),
@@ -304,22 +346,43 @@ export class TikTokConnectorAdapter implements TikTokAdapter {
     });
 
     conn.on(ControlEnum.DISCONNECTED ?? 'disconnected', () => {
-      if (this.stopped) return;
+      if (this.stopped || this.conn !== conn) return;
+      this.recordReception('disconnected');
       this.scheduleReconnect(undefined, '連線中斷');
     });
 
-    conn.on(ControlEnum.ERROR ?? 'error', (err: unknown) => {
-      logger.warn('tiktok', `連線錯誤：${String((err as Error)?.message ?? err)}`);
+    conn.on(ControlEnum.ERROR ?? 'error', () => {
+      if (this.conn === conn) logger.warn('tiktok', 'TikTok 接收器回報連線錯誤');
     });
+  }
+
+  private recordReception(type: string): void {
+    this.lastEventAt = Date.now();
+    this.reception[type] = { count: (this.reception[type]?.count ?? 0) + 1, lastReceivedAt: this.lastEventAt };
+    traceTikTok('adapter.received', type);
+    if (!this.receptionTimer) {
+      this.receptionTimer = setTimeout(() => {
+        this.receptionTimer = null;
+        this.publishStatus();
+      }, 500);
+    }
+  }
+
+  private nativeEventId(type: string, data: AnyRecord, fallback: string): string {
+    const common = (data.common ?? data.event) as AnyRecord | undefined;
+    const id = common?.msgId ?? data.msgId;
+    return typeof id === 'string' && id !== '' && id !== '0'
+      ? makeEventId([type, this.username, id])
+      : fallback;
   }
 
   private toViewer(raw: AnyRecord | undefined): Viewer {
     const user = (raw?.user ?? raw?.viewer ?? raw ?? {}) as AnyRecord;
-    const uniqueId = sanitizeUniqueId(user.uniqueId ?? user.unique_id ?? user.userId ?? 'unknown');
+    const uniqueId = sanitizeUniqueId(user.uniqueId || user.displayId || user.unique_id || user.userId || user.idStr || 'unknown');
     const badges = (Array.isArray(raw?.userBadges) ? raw.userBadges : []) as AnyRecord[];
     const hasModerator = badges.some((b) => Number(b.type ?? b.badgeSceneType ?? 0) === 1);
     return {
-      userId: sanitizeText(user.userId ?? user.user_id ?? uniqueId, 60),
+      userId: sanitizeText(user.userId || user.idStr || user.id || user.user_id || uniqueId, 60),
       uniqueId,
       nickname: sanitizeNickname(user.nickname ?? user.nickName ?? uniqueId),
       avatarUrl: typeof user.profilePictureUrl === 'string' ? user.profilePictureUrl : undefined,
@@ -332,10 +395,13 @@ export class TikTokConnectorAdapter implements TikTokAdapter {
 
   private publishComment(data: AnyRecord): void {
     const viewer = this.toViewer(data);
-    const comment = sanitizeText(data.comment ?? '', 500);
-    if (!comment) return;
+    const comment = sanitizeText(readTikTokComment(data), 500);
+    if (!comment) {
+      traceTikTok('adapter.empty', 'comment');
+      return;
+    }
     bus.publish({
-      id: makeEventId(['comment', viewer.userId, comment, Math.floor(Number(data.createTime ?? Date.now()) / 1000)]),
+      id: this.nativeEventId('comment', data, makeEventId(['comment', this.username, viewer.userId, comment, Date.now()])),
       type: 'comment',
       ts: Date.now(),
       viewer,
@@ -357,13 +423,14 @@ export class TikTokConnectorAdapter implements TikTokAdapter {
 
   private publishGift(data: AnyRecord): void {
     const viewer = this.toViewer(data);
-    const extended = (data.extendedGiftInfo ?? data.giftDetails ?? {}) as AnyRecord;
+    const extended = (data.extendedGiftInfo ?? data.giftDetails ?? data.gift ?? {}) as AnyRecord;
     const giftDetails = (data.giftDetails ?? {}) as AnyRecord;
     const giftName = sanitizeText(
       (data.giftName ?? extended.name ?? giftDetails.giftName ?? data.giftId ?? '禮物') as string,
       40
     );
-    const repeatEnd = Boolean(data.repeatEnd ?? true);
+    const giftType = Number(giftDetails.giftType ?? extended.giftType ?? extended.type ?? data.giftType ?? 0);
+    const repeatEnd = giftType !== 1 || Boolean(Number(data.repeatEnd ?? 1));
     const comboCount = Number(data.repeatCount ?? data.comboCount ?? data.groupCount ?? 1) || 1;
     const diamondCount = Number(extended.diamondCount ?? data.diamondCount ?? data.giftDiamondCount ?? 0) || 0;
     // 連擊未結束時先不觸發（避免同一個禮物被連續觸發 10 次）
@@ -392,13 +459,13 @@ export class TikTokConnectorAdapter implements TikTokAdapter {
   private publishLike(data: AnyRecord): void {
     const viewer = this.toViewer(data);
     bus.publish({
-      id: makeEventId(['like', viewer.userId, Number(data.totalLikeCount ?? 0) || Date.now()]),
+      id: makeEventId(['like', viewer.userId, Number(data.totalLikeCount ?? data.total ?? 0) || Date.now()]),
       type: 'like',
       ts: Date.now(),
       viewer,
       like: {
-        count: Number(data.likeCount ?? 1) || 1,
-        total: Number(data.totalLikeCount ?? 0) || 0
+        count: Number(data.likeCount ?? data.count ?? 1) || 1,
+        total: Number(data.totalLikeCount ?? data.total ?? 0) || 0
       },
       source: 'tiktok'
     });
@@ -427,11 +494,15 @@ export class TikTokConnectorAdapter implements TikTokAdapter {
   }
 
   private publishViewerCount(data: AnyRecord): void {
-    const count = Number(data.viewerCount ?? data.viewer_count ?? 0) || 0;
+    const count = readTikTokViewerCount(data);
+    if (count === undefined) {
+      traceTikTok('adapter.invalid', 'viewer_count');
+      return;
+    }
     if (count === this.viewerCount) return;
     this.viewerCount = count;
     bus.publish({
-      id: makeEventId(['viewer_count', count, Math.floor(Date.now() / 30_000)]),
+      id: this.nativeEventId('viewer_count', data, makeEventId(['viewer_count', this.username, count, this.reception.roomUser?.count, Date.now()])),
       type: 'viewer_count',
       ts: Date.now(),
       viewerCount: count,
@@ -441,25 +512,26 @@ export class TikTokConnectorAdapter implements TikTokAdapter {
 
   private async cleanupConnection(): Promise<void> {
     this.stopHeartbeat();
-    if (this.conn) {
+    const conn = this.conn;
+    this.conn = null;
+    if (conn) {
       try {
-        await this.conn.disconnect();
+        await conn.disconnect();
       } catch {
         /* 忽略：連線已斷時 disconnect 會丟錯是正常的 */
       }
-      this.conn = null;
     }
   }
 
   async disconnect(): Promise<void> {
+    this.generation += 1;
     this.stopped = true;
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
     await this.cleanupConnection();
-    this.viewerCount = 0;
-    this.viewerCount = 0;
+    this.viewerCount = undefined;
     this.setState('disconnected', '已停止連線');
     await sleep(0);
   }

@@ -4,7 +4,7 @@ export const SETTINGS_SCHEMA_VERSION = 1;
 export const DEFAULT_PORT = 17777;
 
 export const APP_NAME = 'TikTok LIVE 智慧直播助手';
-export const APP_VERSION = '1.0.1';
+export const APP_VERSION = '1.0.4';
 
 const overlay = (partial: Partial<OverlaySettings> = {}): OverlaySettings => ({
   enabled: true,
@@ -28,6 +28,7 @@ export function createDefaultSettings(): AppSettings {
     autoUpdate: true,
     aspect: 'portrait',
     tiktok: {
+      eventDiagnostics: false,
       username: '',
       enabled: true,
       adapter: 'connector',

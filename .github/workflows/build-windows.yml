@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
   push:
     branches:
-      - development/1.0.3
+      - development/1.0.4
 
 permissions:
   contents: read

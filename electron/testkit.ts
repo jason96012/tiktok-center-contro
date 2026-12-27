@@ -17,3 +17,4 @@ export { CircuitBreaker, withRetry } from './services/retry.js';
 export * from '../shared/sanitize.js';
 export * from '../shared/errors.js';
 export { createDefaultSettings, SETTINGS_SCHEMA_VERSION } from '../shared/defaults.js';
+export { TikTokConnectorAdapter } from './adapters/tiktok-connector.js';

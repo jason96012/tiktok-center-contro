@@ -41,6 +41,7 @@ export default function SettingsPage(): JSX.Element {
               hint={settings.tiktok.adapter === 'simulator' ? '模擬模式會產生假事件，方便測試所有效果' : '非官方連線方式，TikTok 調整時可能暫時無法使用'}
             />
             <div className="divide-line">
+              <Toggle label="TikTok 事件診斷（只記錄類型及處理階段）" checked={settings.tiktok.eventDiagnostics} onChange={(v) => void patchSettings({ tiktok: { eventDiagnostics: v } })} />
               <Toggle label="啟用 TikTok 模組" checked={settings.tiktok.enabled} onChange={(v) => void patchSettings({ tiktok: { enabled: v } })} />
               <Toggle label="自動偵測開播並連線" checked={settings.tiktok.autoStartOnLive} onChange={(v) => void patchSettings({ tiktok: { autoStartOnLive: v } })} />
               <Toggle label="程式啟動時自動開始助手" checked={settings.tiktok.autoConnect} onChange={(v) => void patchSettings({ tiktok: { autoConnect: v } })} />

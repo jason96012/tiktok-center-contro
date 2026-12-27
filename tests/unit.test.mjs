@@ -513,3 +513,66 @@ test('defaults: 預設設定可通過正規化且欄位完整', () => {
     assert.notEqual(value, undefined);
   }
 });
+
+test('TikTok 2.6.0 事件接收：v3 留言、觀眾人數、禮物及重建連線', async () => {
+  const { EventEmitter } = await import('node:events');
+  const { WebcastEvent, ControlEvent } = await import('tiktok-live-connector');
+  let connection;
+  class FixtureConnection extends EventEmitter {
+    async connect() {
+      connection = this;
+      this.emit(ControlEvent.CONNECTED);
+    }
+    async disconnect() {
+      this.emit(ControlEvent.DISCONNECTED);
+    }
+  }
+  const adapter = new kit.TikTokConnectorAdapter();
+  adapter.moduleRef = { TikTokLiveConnection: FixtureConnection, WebcastEvent, ControlEvent };
+  const events = [];
+  const remove = kit.bus.onEvent((event) => events.push(event));
+  const user = { id: '123', displayId: 'fixture_user', nickname: '測試觀眾' };
+  try {
+    await adapter.connect('fixture_room');
+    assert.equal(adapter.status().viewerCount, undefined);
+    const first = connection;
+    first.emit(WebcastEvent.MEMBER, { user });
+    first.emit(WebcastEvent.CHAT, { common: { msgId: '100' }, content: '點歌 aqz-KE-bpKQ', user });
+    first.emit(WebcastEvent.CHAT, { common: { msgId: '100' }, content: '點歌 aqz-KE-bpKQ', user });
+    first.emit(WebcastEvent.CHAT, { common: { msgId: '101' }, comment: '舊版留言', user });
+    first.emit(WebcastEvent.ROOM_USER, { totalUser: '1000' });
+    assert.equal(adapter.status().viewerCount, undefined);
+    first.emit(WebcastEvent.ROOM_USER, { common: { msgId: '102' }, total: '42', totalUser: '1000' });
+    first.emit(WebcastEvent.ROOM_USER, { common: { msgId: '103' }, total: '0' });
+    first.emit(WebcastEvent.LIKE, { user, count: 3, total: '24' });
+    first.emit(WebcastEvent.GIFT, { user, giftId: '24', repeatEnd: 0, gift: { type: 1, name: '測試禮物' } });
+    first.emit(WebcastEvent.GIFT, { user, giftId: '24', repeatEnd: 1, gift: { type: 1, name: '測試禮物' } });
+    first.emit(WebcastEvent.FOLLOW, { user });
+    first.emit(WebcastEvent.SHARE, { user });
+    await Promise.resolve();
+    assert.equal(adapter.status().viewerCount, 0);
+    assert.equal(adapter.status().reception.chat.count, 3);
+    assert.deepEqual(events.filter((event) => event.type === 'comment').map((event) => event.comment), ['點歌 aqz-KE-bpKQ', '舊版留言']);
+    assert.equal(events.find((event) => event.type === 'comment').viewer.uniqueId, 'fixture_user');
+    assert.deepEqual(events.filter((event) => event.type === 'viewer_count').map((event) => event.viewerCount), [42, 0]);
+    assert.equal(events.filter((event) => event.type === 'gift').length, 1);
+    assert.deepEqual(events.find((event) => event.type === 'like').like, { count: 3, total: 24 });
+    for (const type of ['member', 'follow', 'share']) assert.ok(events.some((event) => event.type === type));
+    first.emit(ControlEvent.DISCONNECTED);
+    assert.equal(adapter.status().reception.disconnected.count, 1);
+    assert.equal(adapter.status().state, 'reconnecting');
+    await adapter.connect('fixture_other_room');
+    assert.equal(adapter.status().viewerCount, undefined);
+    first.emit(WebcastEvent.CHAT, { content: '舊房間不得送出', user });
+    connection.emit(WebcastEvent.CHAT, { common: { msgId: '100' }, content: '新房間', user });
+    connection.emit(WebcastEvent.STREAM_END);
+    await Promise.resolve();
+    assert.equal(adapter.status().reception.chat.count, 1);
+    assert.equal(adapter.status().state, 'disconnected');
+    assert.equal(events.at(-2).comment, '新房間');
+    assert.equal(events.at(-1).type, 'live_end');
+  } finally {
+    remove();
+    await adapter.disconnect();
+  }
+});

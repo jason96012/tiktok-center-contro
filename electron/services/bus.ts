@@ -1,3 +1,4 @@
+import { traceTikTok } from './tiktok-trace.js';
 import { EventEmitter } from 'node:events';
 import crypto from 'node:crypto';
 import type { LiveEvent, LiveEventType } from '../../shared/types.js';
@@ -27,6 +28,7 @@ class EventBus extends EventEmitter {
     this.pruneSeen(now);
 
     if (this.seen.has(event.id)) {
+      if (event.source === 'tiktok') traceTikTok('bus.duplicate', event.type);
       this.droppedByDedupe += 1;
       return false;
     }
@@ -36,11 +38,13 @@ class EventBus extends EventEmitter {
       this.windowCount = 0;
     }
     if (this.windowCount >= MAX_EVENTS_PER_SEC && event.type !== 'live_end' && event.type !== 'live_start') {
+      if (event.source === 'tiktok') traceTikTok('bus.rate-limit', event.type);
       this.droppedByRate += 1;
       return false;
     }
     this.windowCount += 1;
     this.received += 1;
+    if (event.source === 'tiktok') traceTikTok('bus.accepted', event.type);
     this.seen.set(event.id, now);
 
     // 同步派送會讓慢速監聽者拖慢整個事件流，這裡以 microtask 方式非阻塞派送

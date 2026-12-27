@@ -1,3 +1,4 @@
+import { traceTikTok } from './tiktok-trace.js';
 import { EventEmitter } from 'node:events';
 import { bus } from './bus.js';
 import { settings } from './settings.js';
@@ -43,7 +44,7 @@ export class Runtime extends EventEmitter {
   private adapterStatus: AdapterStatus = {
     state: 'idle',
     detail: '尚未連線',
-    viewerCount: 0
+    viewerCount: undefined
   };
   private startedAt = 0;
   private nowPlaying: NowPlayingState = {
@@ -203,11 +204,21 @@ export class Runtime extends EventEmitter {
 
   /** 由本機服務回報音訊主機（隱藏視窗）是否在線 */
   setAudioHostConnected(connected: boolean): void {
-    if (this.audioHostConnected !== connected) {
-      logger.info('runtime', `音訊主機${connected ? '已連線' : '已斷線'}`);
-    }
+    if (this.audioHostConnected === connected) return;
     this.audioHostConnected = connected;
-    if (connected) this.musicStalledSince = 0;
+    logger.info('runtime', `音訊主機${connected ? '已連線' : '已斷線'}`);
+    if (connected) {
+      this.musicStalledSince = 0;
+      this.emitMessage({ target: 'audio', type: 'mix', data: audioRouter.mix() });
+      const { item, status, positionSec } = this.nowPlaying;
+      if (item && (status === 'loading' || status === 'playing')) {
+        this.sendMusicToHost(item, positionSec);
+      }
+    } else {
+      audioRouter.unduck('voice');
+      tts.setSpeaking(false);
+    }
+    this.pushStatus();
   }
 
   isAudioHostConnected(): boolean {
@@ -244,13 +255,9 @@ export class Runtime extends EventEmitter {
     if (Date.now() - this.musicStalledSince < 25_000) return false;
     this.musicStalledSince = 0;
     const title = this.nowPlaying.item.title;
-    if (!this.audioHostConnected) {
-      songQueue.markFinished('failed', '音訊播放器未就緒');
-      this.notify('播放暫停', `音訊播放器未就緒，已略過：${title}（預覽模式或音訊主機離線時會這樣）`);
-    } else {
-      songQueue.markFinished('failed', '播放逾時');
-      this.notify('播放失敗', `播放逾時，已自動跳過：${title}`);
-    }
+    if (!this.audioHostConnected) return false;
+    songQueue.markFinished('failed', '播放逾時');
+    this.notify('播放失敗', `播放逾時，已自動跳過：${title}`);
     this.nowPlaying = { ...this.nowPlaying, item: null, status: 'idle' };
     this.broadcastNowPlaying();
     this.playNext();
@@ -281,6 +288,7 @@ export class Runtime extends EventEmitter {
 
   private async handleEvent(event: LiveEvent): Promise<void> {
     const s = settings.get();
+    if (event.source === 'tiktok') traceTikTok('runtime.received', event.type);
     this.events.push(event);
     if (this.events.length > 200) this.events.splice(0, this.events.length - 200);
     this.emitMessage({ target: 'ui', type: 'event', data: event });
@@ -297,7 +305,10 @@ export class Runtime extends EventEmitter {
       this.notify('直播結束', '偵測到直播已結束');
     }
 
-    if (event.viewer && settings.isBlacklisted(event.viewer.uniqueId)) return;
+    if (event.viewer && settings.isBlacklisted(event.viewer.uniqueId)) {
+      if (event.source === 'tiktok') traceTikTok('runtime.blacklist', event.type);
+      return;
+    }
 
     // 動畫 / 特效
     animations.handleEvent(event, s.animations);
@@ -400,6 +411,7 @@ export class Runtime extends EventEmitter {
     });
 
     // 點歌後若目前沒有播放中的歌曲，馬上開始播放（否則觀眾會覺得「點了都沒反應」）
+    if (handled && event.source === 'tiktok') traceTikTok('runtime.command', 'comment');
     if (handled && !this.nowPlaying.item && songQueue.snapshot().items.length > 0) {
       this.playNext();
     }
@@ -407,6 +419,7 @@ export class Runtime extends EventEmitter {
     if (!handled && s.tts.enabled && s.tts.readComments && shouldReadAloud(comment, s.tts.skipCommands)) {
       const name = s.tts.readViewerNames ? `${sanitizeNickname(event.viewer?.nickname ?? '觀眾')} 說：` : '';
       const limited = comment.slice(0, s.tts.maxCommentLength);
+      if (event.source === 'tiktok') traceTikTok('runtime.tts-request', 'comment');
       this.speak(`${name}${limited}`, 'comment', {
         priority: settings.isVip(event.viewer?.uniqueId ?? '') ? 40 : 10,
         viewerUniqueId: event.viewer?.uniqueId
@@ -556,19 +569,19 @@ export class Runtime extends EventEmitter {
       volume: s.youtube.musicVolume
     };
     this.broadcastNowPlaying();
+    this.sendMusicToHost(item, 0);
+    this.notify('播放', `開始播放：${item.title}`);
+  }
+
+  private sendMusicToHost(item: QueueItem, positionSec: number): void {
+    const volume = settings.get().youtube.musicVolume;
     this.emitMessage({
       target: 'audio',
       type: 'music.play',
       data: item.assetId
-        ? {
-            assetId: item.assetId,
-            url: `/media/${encodeURIComponent(item.assetId)}`,
-            title: item.title,
-            volume: s.youtube.musicVolume
-          }
-        : { videoId: item.videoId, title: item.title, startSec: 0, volume: s.youtube.musicVolume }
+        ? { assetId: item.assetId, url: `/media/${encodeURIComponent(item.assetId)}`, title: item.title, volume }
+        : { videoId: item.videoId, title: item.title, startSec: positionSec, volume }
     });
-    this.notify('播放', `開始播放：${item.title}`);
   }
 
   skipCurrent(reason = '使用者操作'): void {
@@ -715,7 +728,7 @@ export class Runtime extends EventEmitter {
     } else if (simulated) {
       states.tiktok = { state8: 'simulated', statusLabel: '模擬模式', evidence: '目前事件由模擬器產生，不代表真實 TikTok 連線' };
     } else if (adapter === 'connected') {
-      states.tiktok = { state8: 'running', statusLabel: '正常運作', evidence: `已連線（觀看人數 ${this.adapterStatus.viewerCount ?? 0}），事件持續接收中` };
+      states.tiktok = { state8: 'running', statusLabel: '直播間已連線', evidence: `觀看人數 ${this.adapterStatus.viewerCount ?? '尚未取得'}，各類事件請查看即時事件頁` };
     } else if (this.adapterStatus.detail === 'E_TIKTOK_NOT_LIVE') {
       states.tiktok = { state8: 'waiting_live', statusLabel: '等待開播', evidence: '已連上 TikTok，但這個帳號目前沒有開播' };
     } else if (this.adapterStatus.detail === 'E_TIKTOK_NO_USERNAME') {
@@ -800,6 +813,7 @@ export class Runtime extends EventEmitter {
             ? '等待開播中'
             : this.adapterStatus.detail,
         viewerCount: this.adapterStatus.viewerCount,
+        reception: this.adapter?.status().reception ?? this.adapterStatus.reception,
         liveStartedAt: this.adapterStatus.liveStartedAt
       },
       youtube: {
