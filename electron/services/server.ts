@@ -547,6 +547,9 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
         case '/api/updater':
           json(200, { ok: true, state: updater.getState() });
           return;
+        case '/api/pear/status':
+          json(200, { ok: true, status: pearManager.status(), download: pearManager.getDownloadState() });
+          return;
         case '/api/bootstrap':
           json(200, {
             ok: true,
@@ -681,6 +684,12 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
         }
         case '/api/updater/restart-check': {
           json(200, { ok: true, ...updater.canRestartToInstall(), state: updater.getState() });
+          return;
+        }
+        case '/api/pear/repair': {
+          const result = await pearManager.repair();
+          broadcast('ui', 'status', runtime.status());
+          json(200, result);
           return;
         }
         case '/api/music/search': {

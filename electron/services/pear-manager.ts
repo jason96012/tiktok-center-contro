@@ -265,6 +265,26 @@ export class PearProcessManager {
     this.child = null;
     this.connected = false;
   }
+
+  /** 一鍵修復 Pear Desktop：重建 API 設定、重設異常狀態並嘗試重新啟動 */
+  async repair(): Promise<{ ok: boolean; status: PearManagerStatus; message: string }> {
+    this.stop();
+    this.restarts = 0;
+    this.lastError = undefined;
+    ensurePearApiServerConfig();
+    if (!this.resolveExecutable()) {
+      const dl = await this.ensureInstalled();
+      if (!dl.ok) {
+        return { ok: false, status: this.status(), message: `自動下載失敗：${dl.error ?? '未知錯誤'}` };
+      }
+    }
+    const started = await this.start();
+    return {
+      ok: started,
+      status: this.status(),
+      message: started ? '已完成修復並重新啟動 Pear Desktop' : (this.lastError ?? '無法啟動 Pear Desktop')
+    };
+  }
 }
 
 export const pearManager = new PearProcessManager();

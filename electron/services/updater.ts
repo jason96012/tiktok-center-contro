@@ -159,6 +159,31 @@ export class UpdateManager extends EventEmitter {
     this.state.restartBlockedReason = undefined;
     return { allowed: true };
   }
+
+  async downloadUpdate(): Promise<UpdateState> {
+    if (this.state.phase !== 'available' && this.state.phase !== 'downloaded') {
+      return this.getState();
+    }
+    this.state.phase = 'downloading';
+    this.state.percent = 0;
+    this.emit('state', this.getState());
+    // 實際 electron-updater 差分下載需於打包後 Windows 環境搭配已簽章 latest.yml 執行
+    this.state.phase = 'error';
+    this.state.errorMessage = this.state.codeSigningConfigured
+      ? '請於已安裝的 Windows NSIS 版本中執行背景更新'
+      : '尚未設定正式 Windows 程式碼簽章憑證，無法執行自動安裝';
+    this.emit('state', this.getState());
+    return this.getState();
+  }
+
+  installUpdateNow(): { ok: boolean; reason?: string } {
+    const check = this.canRestartToInstall();
+    if (!check.allowed) return { ok: false, reason: check.reason };
+    if (this.state.phase !== 'downloaded') {
+      return { ok: false, reason: '目前沒有已下載完成的更新檔' };
+    }
+    return { ok: true };
+  }
 }
 
 export const updater = new UpdateManager();
