@@ -190,6 +190,8 @@ export interface AudioSettings {
   musicVolume: number;
   voiceVolume: number;
   effectVolume: number;
+  /** 是否啟用自動降低背景音樂音量（預設關閉） */
+  duckEnabled?: boolean;
   /** 語音/特效播放時，背景音樂降到原本的幾 % */
   duckPercent: number;
   fadeMs: number;

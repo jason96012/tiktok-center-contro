@@ -78,6 +78,7 @@ export function createDefaultSettings(): AppSettings {
       musicVolume: 70,
       voiceVolume: 90,
       effectVolume: 80,
+      duckEnabled: false,
       duckPercent: 30,
       fadeMs: 450,
       limiterEnabled: true

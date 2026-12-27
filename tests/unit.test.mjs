@@ -494,15 +494,29 @@ test('retry: 熔斷器在連續失敗後開啟，冷卻後恢復', async () => {
 
 /* ============================ 音訊路由 ============================ */
 
-test('audio: 音樂閃避與恢復', () => {
+test('audio: 音樂閃避與恢復（需手動啟用 duckEnabled）', () => {
   const router = new kit.AudioRouter();
-  router.apply({ masterVolume: 100, musicVolume: 80, voiceVolume: 90, effectVolume: 70, duckPercent: 25, fadeMs: 300, limiterEnabled: true });
+  router.apply({ masterVolume: 100, musicVolume: 80, voiceVolume: 90, effectVolume: 70, duckEnabled: true, duckPercent: 25, fadeMs: 300, limiterEnabled: true });
   assert.equal(router.mix().music, 80);
   router.duck('voice');
   assert.equal(router.mix().ducking, true);
   assert.equal(router.mix().music, 20, '閃避時音樂應降到 80 × 25%');
   router.unduck('voice');
   assert.equal(router.resetDucking(), 0);
+});
+
+test('audio: 預設關閉音樂閃避（Audio Ducking），三條通道互不干擾', () => {
+  const router = new kit.AudioRouter();
+  const defaults = kit.createDefaultSettings();
+  assert.equal(defaults.audio.duckEnabled, false);
+  router.apply(defaults.audio);
+  router.duck('voice');
+  router.duck('effect');
+  assert.equal(router.mix().ducking, false);
+  assert.equal(router.mix().music, defaults.audio.musicVolume);
+  assert.equal(router.mix().voice, defaults.audio.voiceVolume);
+  assert.equal(router.mix().effect, defaults.audio.effectVolume);
+  router.resetDucking();
 });
 
 test('audio: 殘留閃避可被 Watchdog 清除', () => {
