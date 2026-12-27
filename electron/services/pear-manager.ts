@@ -23,31 +23,42 @@ export function pearCacheDir(): string {
   return path.join(dataRoot(), 'pear-desktop');
 }
 
-export function ensurePearApiServerConfig(): void {
+export function ensurePearApiServerConfig(): string | undefined {
   const appData = process.env.APPDATA || path.join(process.env.HOME || process.cwd(), '.config');
   const cfgDir = path.join(appData, 'YouTube Music');
   const cfgFile = path.join(cfgDir, 'config.json');
+  const tokenFile = path.join(dataRoot(), 'pear-api-token.json');
+  let token = '';
   try {
+    if (fs.existsSync(tokenFile)) {
+      const saved = JSON.parse(fs.readFileSync(tokenFile, 'utf8')) as { token?: string };
+      if (typeof saved.token === 'string' && saved.token.length >= 16) token = saved.token;
+    }
+    if (!token) {
+      token = crypto.randomBytes(24).toString('hex');
+      fs.mkdirSync(dataRoot(), { recursive: true });
+      fs.writeFileSync(tokenFile, JSON.stringify({ token, createdAt: Date.now() }, null, 2), 'utf8');
+    }
     let existing: Record<string, unknown> = {};
     if (fs.existsSync(cfgFile)) {
       existing = JSON.parse(fs.readFileSync(cfgFile, 'utf8')) as Record<string, unknown>;
     }
     const plugins = (existing.plugins && typeof existing.plugins === 'object' ? existing.plugins : {}) as Record<string, unknown>;
     const apiPlugin = (plugins['api-server'] && typeof plugins['api-server'] === 'object' ? plugins['api-server'] : {}) as Record<string, unknown>;
-    if (apiPlugin.enabled === true && apiPlugin.hostname === '127.0.0.1' && apiPlugin.port === 26538) {
-      return;
-    }
     plugins['api-server'] = {
       ...apiPlugin,
       enabled: true,
       hostname: '127.0.0.1',
       port: 26538,
-      authStrategy: 'NONE'
+      authStrategy: 'AUTH_AT_FIRST',
+      secret: token
     };
     fs.mkdirSync(cfgDir, { recursive: true });
     fs.writeFileSync(cfgFile, JSON.stringify({ ...existing, plugins }, null, 2), 'utf8');
+    return token;
   } catch (err) {
     logger.warn('pear', `自動寫入 Pear Desktop API 設定失敗：${err instanceof Error ? err.message : String(err)}`);
+    return undefined;
   }
 }
 

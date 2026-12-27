@@ -1,24 +1,33 @@
-# REMAINING_TASKS.md — 剩餘任務與實作／驗證狀態
+# 剩餘任務與驗證狀態清單（REMAINING_TASKS.md）
 
-> 更新日期：2026-12-27 ｜ 工作分支：`arena/c2c07668-tiktok-center-contro`
+- **分支**：`arena/c2c07668-tiktok-center-contro`
+- **Pull Request**：PR #1（`OPEN`，未合併，未發布正式 Release）
+- **更新日期**：2026-12-27
 
-## 狀態圖例
-- **單元測試通過**：已於本沙箱透過 `npm test` 實際驗證通過。
-- **CI 通過**：已於 GitHub Actions 通過。
-- **已實作未驗證**：程式碼已完成並通過型別檢查／建置，但需 Windows 實機或真實音效卡驗證。
-- **未實作**：尚未完成程式碼實作。
+## 一、已完成並通過自動化測試（`SIM_PASS`）
 
-## 任務總表
+1. 既有核心修復：P0-01 動畫自動清理、P0-04 TTS 嚴格 FIFO（`seq`）、P1-01/02/03 音效與進場文字、三通道獨立音量與 `duckEnabled` 預設關閉、DPAPI header slice 修正。
+2. Pear Desktop 整合：`PearPlayerAdapter`（loopback-only + Bearer Token）、`PearProcessManager`（持久化快取目錄 `dataRoot()/pear-desktop`、自動下載與 SHA-256 計算、`.nsis.7z` 解壓縮呼叫、雙向播放器互斥切換、免 API Key 關鍵字搜尋）。
+3. 點歌權限與規則系統：`shared/song-permissions.ts`、`electron/services/song-permissions.ts`、`src/pages/SongPermissions.tsx`、權杖保護 API `/api/song-permissions*`、`runtime.ts` 指令攔截與送禮解鎖、投票綁定 `songId`、1,000 筆混合事件壓力測試。
+4. 線上自動更新框架：`electron/services/updater.ts`（GitHub Releases `jason96012/tiktok-center-contro`、禁止降版、直播安全鎖）、`src/pages/Updates.tsx`、`/api/updater*` API、`.github/workflows/release-windows.yml`（Draft Release only）。
+5. 發行包瘦身：自 `electron-builder.yml` `extraResources` 移除內嵌 Pear Desktop，主程式更新時未變更播放器下載量為 0 MB。
+6. 健康檢查修復：`runtime.ts` 納入 `pearManager.status()`，側邊欄更名為「音樂播放器」。
+7. **自動化測試基線**：`npm run typecheck` PASS、`npm run build` PASS、`npm test` **73/73 PASS**。
 
-| # | 任務 | 狀態 | 說明 / 證據 |
-| --- | --- | --- | --- |
-| 1 | P0-01 動畫殘留、重複 ID、`clearAll`、Chromium 100 次回歸 | **CI 通過** | `overlay/main.ts`、`electron/services/runtime.ts`、`tests/effects-regression.test.mjs` |
-| 2 | P1-01/02/03 音效開關、無音效、OGG 匯入、VIP/自訂文字 | **單元測試通過** | `electron/services/animations.ts`、`src/pages/Effects.tsx`、`tests/unit.test.mjs` |
-| 3 | P1 Windows DPAPI `master.key` 5-byte 標頭修復 | **單元測試通過（待實機）** | `electron/services/vault.ts`（Commit `e453677`） |
-| 4 | YouTube Error 101/150 自動候選重試與內建官方 `BrowserWindow` 備援 | **已實作未驗證** | `electron/services/runtime.ts`、`electron/main.ts`（Commit `2cf121e`、`c6b8008`） |
-| 5 | TTS 嚴格 FIFO 佇列（100 筆混合事件零插隊） | **單元測試通過** | `electron/services/tts.ts`（Commit `bb41285`） |
-| 6 | Audio Ducking 預設關閉 + UI 開關串接 | **單元測試通過** | `shared/types.ts`、`shared/defaults.ts`、`electron/services/audio.ts`、`src/pages/Audio.tsx` |
-| 7 | 三條通道獨立靜音 / Windows 實機同時播放 | **已實作未驗證** | 需 Windows 實機搭配 LIVE Studio / OBS 音訊擷取確認 |
-| 8 | TTS 非同步合成順序錯亂端到端播放驗證 | **單元測試通過** | `tests/unit.test.mjs`（100 筆零插隊、零重疊、零重複、零遺失） |
-| 9 | 免 API Key 關鍵字自動點歌實機穩定性驗證 | **已實作未驗證** | 需於具備外網 YouTube 之 Windows 實機驗證 |
-| 10 | Windows 安裝版 EXE / 免安裝版 ZIP / SHA256SUMS.txt | **CI 通過** | 透過 `.github/workflows/build-windows.yml` 產出並校驗 |
+## 二、尚未實作（`NOT_IMPLEMENTED`）
+
+1. 主播後台快速點歌 UI 完整整合（封面、歌手、長度、立即播放、下一首、拖曳排序）。
+2. 免安裝 7-Zip 的純內建/隨包 `.nsis.7z` 解壓器與預先固定之官方可信 SHA-256 常數比對。
+3. `electron-updater` 實際下載／安裝／差分更新呼叫整合（目前 `updater.ts` 完成公開 Releases 查詢、版本比對、通道與直播安全鎖）。
+4. 播放器點擊異常狀態時顯示原因與一鍵修復面板。
+5. 內建自動測試工具（`selftest.ts`）新增 Pear Desktop 正式路徑檢查項目。
+
+## 三、尚需 Windows 實機／外部環境驗證（`NOT_VERIFIED`）
+
+1. 全新 Windows 10/11 環境自動下載啟動 Pear Desktop 與「點歌 想你的夜」／「!sr 周杰倫 晴天」端到端播放。
+2. 連續 20 首歌播放與 Error 101/150 受限曲目實測。
+3. TikTok LIVE Studio／OBS 三通道音訊同時輸出品質。
+4. 真實 TikTok 直播間連線、觀眾身分欄位與真實送禮解鎖。
+5. 正式 Windows EV/OV 程式碼簽章憑證取得與簽章驗證（`codeSigningConfigured: false`）。
+6. 兩組測試版本實機自動升級、blockmap 差分下載量與瘦身後安裝檔實測大小。
+7. Windows DPAPI `safeStorage` 執行期加解密驗證。
