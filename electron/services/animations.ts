@@ -125,16 +125,20 @@ export class AnimationEngine extends EventEmitter {
 
   private enqueue(rule: AnimationRule, event: LiveEvent): void {
     const builtin = builtinForTrigger(rule.trigger);
-    const text =
-      event.type === 'gift'
-        ? `${event.viewer?.nickname ?? '觀眾'} 送出 ${event.gift?.name ?? '禮物'} ×${event.gift?.comboCount ?? 1}`
+    const nickname = event.viewer?.nickname ?? '觀眾';
+    const text = rule.customText?.trim()
+      ? rule.customText.replaceAll('{nickname}', nickname)
+      : event.type === 'gift'
+        ? `${nickname} 送出 ${event.gift?.name ?? '禮物'} ×${event.gift?.comboCount ?? 1}`
         : event.type === 'member'
-          ? `${event.viewer?.nickname ?? '觀眾'} 進入了直播間`
+          ? event.viewer?.isVip
+            ? `👑 VIP ${nickname} 駕到直播間`
+            : `${nickname} 進入了直播間`
           : event.type === 'follow'
-            ? `${event.viewer?.nickname ?? '觀眾'} 追蹤了主播`
+            ? `${nickname} 追蹤了主播`
             : event.type === 'share'
-              ? `${event.viewer?.nickname ?? '觀眾'} 分享了直播`
-              : `${event.viewer?.nickname ?? '觀眾'} 互動`;
+              ? `${nickname} 分享了直播`
+              : `${nickname} 互動`;
     const dispatch = this.buildDispatch(rule, builtin, event.viewer, text);
     this.push(dispatch);
   }
@@ -145,7 +149,7 @@ export class AnimationEngine extends EventEmitter {
     viewer: { uniqueId: string; nickname: string; avatarUrl?: string } | undefined,
     text: string
   ): AnimationDispatch {
-    const asset = rule.assetId ? assets.get(rule.assetId) : null;
+    const asset = rule.assetId && rule.assetId !== 'none' ? assets.get(rule.assetId) : null;
     const assetIsAudio = asset?.kind === 'audio';
     const animation: ActiveAnimation = {
       id: `anim-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
@@ -163,14 +167,25 @@ export class AnimationEngine extends EventEmitter {
       startedAt: 0,
       endsAt: 0
     };
-    // 音效網址：使用者上傳的音效優先；沒有指定素材時用對應的內建音效
+    // 音效網址：嚴格遵守靜音開關、音量為 0 與 'none'（無音效）設定，檔案遺失時安全降級不擅自播放其他音效
     let soundUrl: string | null = null;
-    if (asset && assetIsAudio) {
-      soundUrl = mediaUrl(asset.id);
-    } else if (!asset) {
-      const wanted = DEFAULT_SOUND_BY_TRIGGER[rule.trigger] ?? 'notify-soft';
-      const found = assets.list().find((a) => a.kind === 'audio' && a.name.includes(wanted));
-      if (found) soundUrl = mediaUrl(found.id);
+    const soundDisabled =
+      rule.soundEnabled === false || rule.volume <= 0 || rule.soundAssetId === 'none' || rule.assetId === 'none';
+    if (!soundDisabled) {
+      if (rule.soundAssetId) {
+        const soundAsset = assets.get(rule.soundAssetId);
+        if (soundAsset?.kind === 'audio') {
+          soundUrl = mediaUrl(soundAsset.id);
+        } else {
+          logger.warn('animation', `找不到指定的音效素材：${rule.soundAssetId}，已安全略過播放`);
+        }
+      } else if (asset && assetIsAudio) {
+        soundUrl = mediaUrl(asset.id);
+      } else if (!asset) {
+        const wanted = DEFAULT_SOUND_BY_TRIGGER[rule.trigger] ?? 'notify-soft';
+        const found = assets.list().find((a) => a.kind === 'audio' && a.name.includes(wanted));
+        if (found) soundUrl = mediaUrl(found.id);
+      }
     }
 
     return {

@@ -94,6 +94,9 @@ function handle(type: string | undefined, data: unknown): void {
     case 'animation':
       if (kind === 'entry' || kind === 'gift') playAnimation(data as AnimationPayload);
       break;
+    case 'animation.clear':
+      clearAllAnimations();
+      break;
     case 'nowplaying':
       state.nowPlaying = data as NowPlaying;
       if (kind === 'nowplaying') renderNowPlaying();
@@ -119,20 +122,7 @@ function handle(type: string | undefined, data: unknown): void {
         state.comments = state.comments.slice(-12);
         renderComments();
       }
-      if (kind === 'gift' && event.type === 'gift') {
-        playAnimation({
-          id: `gift-${Date.now()}`,
-          ruleName: '送禮特效',
-          assetKind: 'builtin',
-          builtin: 'gift-burst',
-          url: null,
-          position: 'center',
-          scale: 100,
-          durationSec: 3,
-          text: `${event.viewer?.nickname ?? '觀眾'} 送出 ${event.gift?.name ?? '禮物'}`,
-          viewer: { nickname: event.viewer?.nickname ?? '' }
-        });
-      }
+      // 送禮動畫統一由後端 animation 規則透過 `case 'animation'` 派送，避免重複播放
       break;
     }
     case 'status':
@@ -179,6 +169,16 @@ function applySettings(): void {
 /* ------------------------------ 動畫播放 ------------------------------ */
 
 const animationTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const animationCleanupTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+/** 立即清除所有動畫與計時器，避免任何殘影 */
+function clearAllAnimations(): void {
+  for (const timer of animationTimers.values()) clearTimeout(timer);
+  animationTimers.clear();
+  for (const timer of animationCleanupTimers.values()) clearTimeout(timer);
+  animationCleanupTimers.clear();
+  stage.querySelectorAll('.anim-layer, .sparkles').forEach((el) => el.remove());
+}
 
 /**
  * 動畫生命週期回報（供「圖層實際渲染」驗證使用）
@@ -201,6 +201,20 @@ function reportStage(id: string, stage: string, extra?: Record<string, unknown>)
 
 function playAnimation(animation: AnimationPayload): void {
   reportStage(animation.id, 'received', { assetKind: animation.assetKind, builtin: animation.builtin ?? null });
+  // 若已有相同 ID 的舊圖層，先移除並清掉舊計時器，避免殘影
+  const existingLayer = stage.querySelector(`.anim-layer[data-anim-id="${CSS.escape(animation.id)}"]`);
+  if (existingLayer) existingLayer.remove();
+  const existingTimer = animationTimers.get(animation.id);
+  if (existingTimer) {
+    clearTimeout(existingTimer);
+    animationTimers.delete(animation.id);
+  }
+  const existingCleanup = animationCleanupTimers.get(animation.id);
+  if (existingCleanup) {
+    clearTimeout(existingCleanup);
+    animationCleanupTimers.delete(animation.id);
+  }
+
   const layer = document.createElement('div');
   layer.className = `anim-layer pos-${animation.position}`;
   layer.dataset.animId = animation.id;
@@ -258,8 +272,6 @@ function playAnimation(animation: AnimationPayload): void {
   }
 
   // 每個動畫各自計時，避免同時多個動畫時「只有最後一個被收掉」留下殘影
-  const existing = animationTimers.get(animation.id);
-  if (existing) clearTimeout(existing);
   animationTimers.set(
     animation.id,
     setTimeout(() => {
@@ -267,10 +279,12 @@ function playAnimation(animation: AnimationPayload): void {
       layer.classList.add('anim-out');
       reportStage(animation.id, 'ended', { durationSec: animation.durationSec });
       send('animation.ended', { id: animation.id });
-      setTimeout(() => {
+      const cleanupTimer = setTimeout(() => {
+        animationCleanupTimers.delete(animation.id);
         layer.remove();
         reportStage(animation.id, 'cleaned', { removed: true });
       }, 400);
+      animationCleanupTimers.set(animation.id, cleanupTimer);
     }, Math.max(600, animation.durationSec * 1000))
   );
 }
@@ -295,7 +309,7 @@ function builtinVisual(name: string): HTMLElement {
       );
       break;
     case 'gift-burst':
-      stage.appendChild(sparkles());
+      wrap.appendChild(sparkles());
       wrap.appendChild(svg(`<svg viewBox="0 0 200 200" class="glyph"><rect x="40" y="80" width="120" height="100" rx="12" fill="#ff5f7a"/><rect x="30" y="60" width="140" height="30" rx="10" fill="#ff8ba0"/><rect x="92" y="60" width="16" height="120" fill="#ffd166"/><path d="M100 60 C70 60 60 30 85 26 C100 24 100 50 100 60 C100 50 100 24 115 26 C140 30 130 60 100 60" fill="#ffd166"/></svg>`));
       break;
     case 'heart-float':
@@ -305,7 +319,7 @@ function builtinVisual(name: string): HTMLElement {
       wrap.appendChild(svg(`<svg viewBox="0 0 200 200" class="glyph"><circle cx="100" cy="100" r="70" fill="none" stroke="#25e0b0" stroke-width="6" opacity="0.5"/><circle cx="100" cy="100" r="46" fill="none" stroke="#25e0b0" stroke-width="6" opacity="0.75"/><path d="M70 100 L130 70 L115 130 L100 108 Z" fill="#25e0b0"/></svg>`));
       break;
     case 'star-shower':
-      stage.appendChild(sparkles());
+      wrap.appendChild(sparkles());
       wrap.appendChild(svg(`<svg viewBox="0 0 200 200" class="glyph"><path d="M100 20 L120 78 L182 78 L132 116 L150 176 L100 140 L50 176 L68 116 L18 78 L80 78 Z" fill="#ffb648"/></svg>`));
       break;
     case 'thumb-pop':
@@ -313,7 +327,7 @@ function builtinVisual(name: string): HTMLElement {
       break;
     default:
       wrap.appendChild(svg(`<svg viewBox="0 0 200 200" class="glyph"><circle cx="100" cy="100" r="66" fill="none" stroke="#8babff" stroke-width="8" opacity="0.9"/><circle cx="100" cy="100" r="46" fill="none" stroke="#25e0b0" stroke-width="6" opacity="0.7"/><circle cx="100" cy="100" r="18" fill="#eef4ff"/></svg>`));
-      stage.appendChild(sparkles());
+      wrap.appendChild(sparkles());
   }
   return wrap;
 }

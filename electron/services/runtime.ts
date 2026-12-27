@@ -111,6 +111,11 @@ export class Runtime extends EventEmitter {
       this.pushStatus();
       void payload;
     });
+
+    animations.on('cleared', () => {
+      this.emitMessage({ target: 'overlay', type: 'animation.clear', data: {} });
+      this.pushStatus();
+    });
   }
 
   /* ---------------------------- 生命週期 ---------------------------- */

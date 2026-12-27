@@ -151,6 +151,12 @@ export interface AnimationRule {
   /** 送禮數量門檻 */
   minGiftCount: number;
   assetId: string;
+  /** 是否播放此規則的音效（false = 完全靜音，保留向下相容預設 true） */
+  soundEnabled?: boolean;
+  /** 指定音效素材 ID；'none' = 無音效，空字串 = 使用預設內建音效 */
+  soundAssetId?: string;
+  /** 自訂顯示文字範本（可使用 {nickname} 變數） */
+  customText?: string;
   position: 'fullscreen' | 'top' | 'center' | 'bottom' | 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
   scale: number; // 10 - 150 (%)
   durationSec: number;

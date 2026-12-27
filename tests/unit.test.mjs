@@ -576,3 +576,81 @@ test('TikTok 2.6.0 事件接收：v3 留言、觀眾人數、禮物及重建連�
     await adapter.disconnect();
   }
 });
+
+test('animations: clearAll 會清空進行中與佇列並發出 cleared 事件（P0-01）', () => {
+  const engine = new kit.AnimationEngine();
+  let clearedCount = 0;
+  engine.on('cleared', () => {
+    clearedCount += 1;
+  });
+  const rule = engine.makeTestRule('member');
+  for (let i = 0; i < 6; i += 1) {
+    engine.triggerRule({ ...rule, id: `r-${i}` }, { uniqueId: `u${i}`, nickname: `觀眾${i}` });
+  }
+  assert.equal(engine.stats().active, 4);
+  assert.equal(engine.stats().queued, 2);
+  engine.clearAll();
+  assert.equal(clearedCount, 1);
+  assert.equal(engine.stats().active, 0);
+  assert.equal(engine.stats().queued, 0);
+});
+
+test('animations: 音效開關關閉、音量 0、無音效與遺失素材皆不會播放音效（P1-01 / P1-02）', () => {
+  const engine = new kit.AnimationEngine();
+  const dispatched = [];
+  engine.on('play', (d) => dispatched.push(d));
+
+  const base = engine.makeTestRule('member');
+  engine.triggerRule({ ...base, id: 'muted-flag', soundEnabled: false });
+  engine.triggerRule({ ...base, id: 'muted-vol', volume: 0 });
+  engine.triggerRule({ ...base, id: 'none-sound', soundAssetId: 'none' });
+  engine.triggerRule({ ...base, id: 'none-asset', assetId: 'none' });
+  engine.finish(dispatched[0].animation.id, 'ended');
+  engine.triggerRule({ ...base, id: 'missing-sound', soundAssetId: 'does-not-exist' });
+
+  engine.clearAll();
+  assert.equal(dispatched.length, 5);
+  for (const d of dispatched) {
+    assert.equal(d.soundUrl, null, `規則 ${d.animation.ruleId} 不得播放任何音效`);
+  }
+});
+
+test('animations: VIP 與自訂歡迎文字支援中英文與 Emoji（P1-03）', () => {
+  const engine = new kit.AnimationEngine();
+  const dispatched = [];
+  engine.on('play', (d) => dispatched.push(d));
+
+  const vipRule = { ...engine.makeTestRule('vip_member'), id: 'vip-1' };
+  const customRule = {
+    ...engine.makeTestRule('member'),
+    id: 'custom-1',
+    customText: '歡迎 {nickname} 來到直播間 🎉 Welcome!'
+  };
+
+  engine.handleEvent(
+    {
+      id: 'ev-vip-1',
+      type: 'member',
+      ts: Date.now(),
+      source: 'simulator',
+      viewer: { userId: 'v1', uniqueId: 'vip1', nickname: '小美🔥', isVip: true }
+    },
+    [vipRule]
+  );
+  engine.handleEvent(
+    {
+      id: 'ev-mem-1',
+      type: 'member',
+      ts: Date.now(),
+      source: 'simulator',
+      viewer: { userId: 'm1', uniqueId: 'mem1', nickname: 'Alex✨' }
+    },
+    [customRule]
+  );
+
+  engine.clearAll();
+  assert.equal(dispatched.length, 2);
+  assert.match(dispatched[0].animation.text, /VIP 小美🔥/);
+  assert.equal(dispatched[1].animation.text, '歡迎 Alex✨ 來到直播間 🎉 Welcome!');
+});
+
