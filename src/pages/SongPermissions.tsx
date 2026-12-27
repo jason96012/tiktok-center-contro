@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   DEFAULT_SONG_PERMISSION_SETTINGS,
   ROLE_LABELS,
@@ -7,28 +7,11 @@ import {
   type SongPermissionSettings,
   type ViewerRole
 } from '../../shared/song-permissions.js';
+import { apiGet, apiPost } from '../lib/api.js';
 import { Button, Card, Toggle, cx } from '../components/ui.js';
-
-const STORAGE_KEY = 'tla.songPermissions.v1';
 
 const ALL_ROLES: ViewerRole[] = ['ALL', 'FOLLOWER', 'FAN_CLUB', 'SUBSCRIBER', 'VIP', 'MODERATOR', 'HOST'];
 const ALL_ACTIONS = Object.keys(SONG_ACTION_LABELS) as SongAction[];
-
-function loadLocal(): SongPermissionSettings {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return structuredClone(DEFAULT_SONG_PERMISSION_SETTINGS);
-    const parsed = JSON.parse(raw) as Partial<SongPermissionSettings>;
-    return {
-      ...structuredClone(DEFAULT_SONG_PERMISSION_SETTINGS),
-      ...parsed,
-      actionRoles: { ...DEFAULT_SONG_PERMISSION_SETTINGS.actionRoles, ...(parsed.actionRoles ?? {}) },
-      queuePolicy: { ...DEFAULT_SONG_PERMISSION_SETTINGS.queuePolicy, ...(parsed.queuePolicy ?? {}) }
-    };
-  } catch {
-    return structuredClone(DEFAULT_SONG_PERMISSION_SETTINGS);
-  }
-}
 
 type TabKey = 'basic' | 'matrix' | 'commands' | 'gifts' | 'queue' | 'lists' | 'audit' | 'sim';
 
@@ -52,23 +35,42 @@ const TABS: Array<{ key: TabKey; label: string }> = [
 ];
 
 export default function SongPermissionsPage(): JSX.Element {
-  const [cfg, setCfg] = useState<SongPermissionSettings>(() => loadLocal());
+  const [cfg, setCfg] = useState<SongPermissionSettings>(() => structuredClone(DEFAULT_SONG_PERMISSION_SETTINGS));
   const [tab, setTab] = useState<TabKey>('basic');
   const [whiteInput, setWhiteInput] = useState('');
   const [blackInput, setBlackInput] = useState('');
   const [savedAt, setSavedAt] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
   const [simRole, setSimRole] = useState<ViewerRole>('UNKNOWN');
   const [simAction, setSimAction] = useState<SongAction>('request');
   const [simLogs, setSimLogs] = useState<SimLog[]>([]);
 
+  useEffect(() => {
+    void apiGet<{ ok: boolean; settings: SongPermissionSettings; auditLog?: Array<{ at: number; nickname: string; action: SongAction; allowed: boolean; reason: string }> }>('/api/song-permissions')
+      .then((res) => {
+        if (res.settings) setCfg(res.settings);
+        if (Array.isArray(res.auditLog)) {
+          setSimLogs(res.auditLog.map((a) => ({
+            at: new Date(a.at).toLocaleTimeString('zh-TW'),
+            actor: a.nickname,
+            action: SONG_ACTION_LABELS[a.action] ?? a.action,
+            allowed: a.allowed,
+            reason: a.reason
+          })));
+        }
+      })
+      .catch((err) => setErrorMsg(`讀取後端權限設定失敗：${err instanceof Error ? err.message : String(err)}`));
+  }, []);
+
   const save = (next: SongPermissionSettings) => {
+    setErrorMsg('');
     setCfg(next);
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-      setSavedAt(new Date().toLocaleTimeString('zh-TW'));
-    } catch {
-      // ignore storage errors
-    }
+    void apiPost<{ ok: boolean; settings: SongPermissionSettings }>('/api/song-permissions', next)
+      .then((res) => {
+        if (res.settings) setCfg(res.settings);
+        setSavedAt(new Date().toLocaleTimeString('zh-TW'));
+      })
+      .catch((err) => setErrorMsg(`儲存失敗：${err instanceof Error ? err.message : String(err)}`));
   };
 
   const toggleRole = (action: SongAction, role: ViewerRole) => {
@@ -78,26 +80,26 @@ export default function SongPermissionsPage(): JSX.Element {
   };
 
   const runSimulation = () => {
-    const allowedRoles = cfg.actionRoles[simAction] ?? [];
-    const allowed =
-      simRole === 'HOST' ||
-      (simRole !== 'BLACKLIST' && cfg.enabled && (allowedRoles.includes('ALL') || (simRole !== 'UNKNOWN' && allowedRoles.includes(simRole))));
-    const reason =
-      simRole === 'HOST'
-        ? '主播本機操作擁有最高權限'
-        : simRole === 'BLACKLIST'
-          ? '位於黑名單中，優先拒絕'
-          : !cfg.enabled
-            ? '點歌權限系統已停用'
-            : allowed
-              ? '符合身分權限條件'
-              : simRole === 'UNKNOWN'
-                ? '無法確認身分（UNKNOWN），不推定為特權身分'
-                : `權限不足：僅限 ${allowedRoles.map((r) => ROLE_LABELS[r]).join('／')}`;
-    setSimLogs((prev) => [
-      { at: new Date().toLocaleTimeString('zh-TW'), actor: ROLE_LABELS[simRole], action: SONG_ACTION_LABELS[simAction], allowed, reason },
-      ...prev.slice(0, 49)
-    ]);
+    setErrorMsg('');
+    const identity = {
+      uniqueId: `sim_${simRole.toLowerCase()}`,
+      nickname: ROLE_LABELS[simRole],
+      isHost: simRole === 'HOST',
+      isModerator: simRole === 'MODERATOR' ? true : undefined,
+      isVip: simRole === 'VIP' ? true : undefined,
+      isSubscriber: simRole === 'SUBSCRIBER' ? true : undefined,
+      isFanClub: simRole === 'FAN_CLUB' ? true : undefined,
+      fanClubLevel: simRole === 'FAN_CLUB' ? cfg.minFanClubLevel : undefined,
+      isFollower: simRole === 'FOLLOWER' ? true : undefined
+    };
+    void apiPost<{ ok: boolean; decision: { allowed: boolean; reason: string } }>('/api/song-permissions/simulate', { identity, action: simAction })
+      .then((res) => {
+        setSimLogs((prev) => [
+          { at: new Date().toLocaleTimeString('zh-TW'), actor: ROLE_LABELS[simRole], action: SONG_ACTION_LABELS[simAction], allowed: res.decision.allowed, reason: res.decision.reason },
+          ...prev.slice(0, 49)
+        ]);
+      })
+      .catch((err) => setErrorMsg(`模擬測試失敗：${err instanceof Error ? err.message : String(err)}`));
   };
 
   return (
@@ -107,7 +109,8 @@ export default function SongPermissionsPage(): JSX.Element {
           <h1 className="text-xl font-bold">點歌權限與規則</h1>
           <p className="text-xs text-muted">支援身分矩陣、中英文指令、送禮解鎖（預設關閉）、防濫用佇列與投票跳歌。所有規則由後端權威執行。</p>
         </div>
-        {savedAt && <span className="text-xs text-emerald-400">已自動儲存（{savedAt}）</span>}
+        {savedAt && <span className="text-xs text-emerald-400">已同步至後端 song-permissions.json（{savedAt}）</span>}
+        {errorMsg && <span className="text-xs text-red-400">{errorMsg}</span>}
       </div>
 
       <div className="flex flex-wrap gap-2">

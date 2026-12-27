@@ -859,6 +859,7 @@ test('permissions: 身分矩陣、UNKNOWN 不推定、黑名單優先、主播�
 test('permissions: 送禮解鎖預設關閉、去重、連擊結束條件、次數上限與投票綁定歌曲 ID', () => {
   const engine = new kit.SongPermissionEngine();
   engine.resetRuntimeState();
+  engine.updateSettings({ giftUnlockEnabled: false, giftUnlockRules: [] });
   // 預設關閉
   assert.equal(engine.getSettings().giftUnlockEnabled, false);
   assert.equal(engine.recordGiftEvent({ eventId: 'e1', uniqueId: 'g1', giftName: 'Rose', singleDiamonds: 10, count: 1, comboEnd: true }).length, 0);

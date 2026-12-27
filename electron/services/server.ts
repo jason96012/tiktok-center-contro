@@ -6,6 +6,8 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { logger } from './logger.js';
+import { songPermissions } from './song-permissions.js';
+import { DEFAULT_SONG_PERMISSION_SETTINGS, type SongAction, type ViewerIdentity } from '../../shared/song-permissions.js';
 import { settings } from './settings.js';
 import { vault, type SecretName } from './vault.js';
 import { runtime } from './runtime.js';
@@ -537,6 +539,9 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
 
     if (req.method === 'GET') {
       switch (pathname) {
+        case '/api/song-permissions':
+          json(200, { ok: true, settings: songPermissions.getSettings(), auditLog: songPermissions.getAuditLog(100) });
+          return;
         case '/api/bootstrap':
           json(200, {
             ok: true,
@@ -633,6 +638,28 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
           const { createDefaultSettings } = await import('../../shared/defaults.js');
           const next = settings.replace(createDefaultSettings());
           json(200, { ok: true, settings: next });
+          return;
+        }
+        case '/api/song-permissions': {
+          const next = songPermissions.updateSettings(body as Record<string, unknown>);
+          broadcast('ui', 'song-permissions', next);
+          json(200, { ok: true, settings: next, auditLog: songPermissions.getAuditLog(100) });
+          return;
+        }
+        case '/api/song-permissions/reset': {
+          const next = songPermissions.updateSettings(DEFAULT_SONG_PERMISSION_SETTINGS);
+          broadcast('ui', 'song-permissions', next);
+          json(200, { ok: true, settings: next, auditLog: songPermissions.getAuditLog(100) });
+          return;
+        }
+        case '/api/song-permissions/simulate': {
+          const payload = body as { identity?: ViewerIdentity; action?: SongAction };
+          if (!payload?.identity || !payload?.action) {
+            json(400, { ok: false, error: '缺少模擬身分或操作參數' });
+            return;
+          }
+          const decision = songPermissions.checkPermission(payload.identity, payload.action, { recordAudit: true });
+          json(200, { ok: true, decision, auditLog: songPermissions.getAuditLog(100) });
           return;
         }
         case '/api/assistant/start': {

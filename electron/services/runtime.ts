@@ -13,6 +13,7 @@ import { audioRouter } from './audio.js';
 import { obs } from './obs.js';
 import { logger } from './logger.js';
 import { pearManager } from './pear-manager.js';
+import { songPermissions } from './song-permissions.js';
 import { COMMAND_HELP, handleCommentCommand, shouldReadAloud } from './commands.js';
 import { sanitizeNickname, sanitizeText, sanitizeUniqueId } from '../../shared/sanitize.js';
 import type { ServiceHealthDetail } from '../../shared/types.js';
@@ -343,6 +344,17 @@ export class Runtime extends EventEmitter {
         this.handleMember(event, s);
         break;
       case 'gift':
+        if (event.viewer && event.gift) {
+          songPermissions.recordGiftEvent({
+            eventId: event.id,
+            uniqueId: event.viewer.uniqueId,
+            giftName: event.gift.name,
+            giftId: event.gift.giftId,
+            singleDiamonds: event.gift.diamondCount ?? 0,
+            count: event.gift.comboCount ?? 1,
+            comboEnd: event.gift.repeatEnd
+          });
+        }
         this.handleGift(event, s);
         break;
       case 'follow':
@@ -372,6 +384,52 @@ export class Runtime extends EventEmitter {
   private async handleComment(event: LiveEvent, s: AppSettings): Promise<void> {
     const comment = sanitizeText(event.comment ?? '', 500);
     if (!comment) return;
+
+    const permCmd = songPermissions.parseConfiguredCommand(comment);
+    if (permCmd && event.viewer) {
+      const decision = songPermissions.checkPermission(
+        {
+          uniqueId: event.viewer.uniqueId,
+          nickname: event.viewer.nickname,
+          isVip: event.viewer.isVip || settings.isVip(event.viewer.uniqueId),
+          isModerator: settings.isAdmin(event.viewer.uniqueId)
+        },
+        permCmd.action,
+        { consumeGrant: true, recordAudit: true }
+      );
+      if (!decision.allowed) {
+        this.notify('權限拒絕', `${event.viewer.nickname}：${decision.reason}`);
+        return;
+      }
+      if (permCmd.action === 'vote_skip') {
+        const vote = songPermissions.castVoteSkip(event.viewer.uniqueId, this.nowPlaying.item?.id ?? 'none');
+        this.notify('投票跳歌', vote.reason);
+        if (vote.reached) this.skipCurrent('投票跳歌達標');
+        return;
+      }
+      if (permCmd.action === 'skip') {
+        this.skipCurrent(`${event.viewer.nickname} 使用跳歌指令`);
+        return;
+      }
+      if (permCmd.action === 'pause') {
+        this.pauseMusic();
+        return;
+      }
+      if (permCmd.action === 'resume') {
+        this.resumeMusic();
+        return;
+      }
+      if (permCmd.action === 'clear') {
+        songQueue.clearQueue();
+        this.notify('歌單', `${event.viewer.nickname} 已清空佇列`);
+        return;
+      }
+      if (permCmd.action === 'volume') {
+        const nextVol = Number(permCmd.argument);
+        if (Number.isFinite(nextVol)) this.setMusicVolume(nextVol);
+        return;
+      }
+    }
 
     let replied = false;
     const handled = await handleCommentCommand(event, {
