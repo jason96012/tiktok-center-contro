@@ -8,6 +8,7 @@ import { WebSocketServer, type WebSocket } from 'ws';
 import { logger } from './logger.js';
 import { songPermissions } from './song-permissions.js';
 import { updater } from './updater.js';
+import { pearManager } from './pear-manager.js';
 import { DEFAULT_SONG_PERMISSION_SETTINGS, type SongAction, type ViewerIdentity } from '../../shared/song-permissions.js';
 import { settings } from './settings.js';
 import { vault, type SecretName } from './vault.js';
@@ -680,6 +681,23 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
         }
         case '/api/updater/restart-check': {
           json(200, { ok: true, ...updater.canRestartToInstall(), state: updater.getState() });
+          return;
+        }
+        case '/api/music/search': {
+          const query = typeof (body as { query?: unknown }).query === 'string' ? (body as { query: string }).query.trim() : '';
+          if (!query) {
+            json(400, { ok: false, error: '搜尋關鍵字不得為空' });
+            return;
+          }
+          if (pearManager.status().connected) {
+            const pearRes = await pearManager.adapter.search(query);
+            if (pearRes.ok && pearRes.data) {
+              json(200, { ok: true, source: 'pear', data: pearRes.data });
+              return;
+            }
+          }
+          const ytRes = await youtube.search(query, settings.get().youtube.searchCacheTtlHours);
+          json(200, { ok: ytRes.ok, source: 'youtube', songs: ytRes.ok ? ytRes.songs : [], errorCode: ytRes.ok ? undefined : ytRes.errorCode });
           return;
         }
         case '/api/assistant/start': {

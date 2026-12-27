@@ -9,7 +9,8 @@
 1. 既有核心修復：P0-01 動畫自動清理、P0-04 TTS 嚴格 FIFO（`seq`）、P1-01/02/03 音效與進場文字、三通道獨立音量與 `duckEnabled` 預設關閉、DPAPI header slice 修正。
 2. Pear Desktop 整合：`PearPlayerAdapter`（loopback-only + Bearer Token）、`PearProcessManager`（持久化快取目錄 `dataRoot()/pear-desktop`、自動下載與 SHA-256 計算、`.nsis.7z` 解壓縮呼叫、雙向播放器互斥切換、免 API Key 關鍵字搜尋）。
 3. 點歌權限與規則系統：`shared/song-permissions.ts`、`electron/services/song-permissions.ts`、`src/pages/SongPermissions.tsx`、權杖保護 API `/api/song-permissions*`、`runtime.ts` 指令攔截與送禮解鎖、投票綁定 `songId`、1,000 筆混合事件壓力測試。
-4. 線上自動更新框架：`electron/services/updater.ts`（GitHub Releases `jason96012/tiktok-center-contro`、禁止降版、直播安全鎖）、`src/pages/Updates.tsx`、`/api/updater*` API、`.github/workflows/release-windows.yml`（Draft Release only）。
+4. 共用免金鑰搜尋 API：`POST /api/music/search`（優先呼叫 Pear Desktop，備援 YouTube API）。
+5. 線上自動更新框架：`electron/services/updater.ts`（GitHub Releases `jason96012/tiktok-center-contro`、禁止降版、直播安全鎖）、`src/pages/Updates.tsx`、`/api/updater*` API、`.github/workflows/release-windows.yml`（Draft Release only）。
 5. 發行包瘦身：自 `electron-builder.yml` `extraResources` 移除內嵌 Pear Desktop，主程式更新時未變更播放器下載量為 0 MB。
 6. 健康檢查修復：`runtime.ts` 納入 `pearManager.status()`，側邊欄更名為「音樂播放器」。
 7. **自動化測試基線**：`npm run typecheck` PASS、`npm run build` PASS、`npm test` **73/73 PASS**。
