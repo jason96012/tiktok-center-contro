@@ -698,6 +698,14 @@ export class Runtime extends EventEmitter {
           this.sendMusicToHost(item, 0);
           break;
         }
+        if ((playback?.code === 101 || playback?.code === 150) && current && /^[A-Za-z0-9_-]{11}$/.test(current.videoId)) {
+          const watchUrl = `https://www.youtube.com/watch?v=${current.videoId}`;
+          const fallbackMsg = `此版本禁止嵌入播放（錯誤 ${playback.code}），已保留目前歌曲。請點選 YouTube 官方網頁播放（${watchUrl}）或按「下一首」切換。`;
+          this.nowPlaying = { ...this.nowPlaying, status: 'paused', errorDetail: fallbackMsg };
+          this.notify('點歌備援', fallbackMsg);
+          this.broadcastNowPlaying();
+          break;
+        }
         songQueue.markFinished('failed', this.lastYoutubeError);
         this.notify('播放失敗', `${this.lastYoutubeError}，已跳過這首歌`);
         this.nowPlaying = { ...this.nowPlaying, item: null, status: 'error', errorDetail: this.lastYoutubeError };

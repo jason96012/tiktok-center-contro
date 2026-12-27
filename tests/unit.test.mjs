@@ -672,3 +672,26 @@ test('點歌：不同本機素材不會被當成同一個影片 ID', () => {
   assert.ok(queue.add(makeSong('', { assetId: 'sound-second' }), makeRules()).ok);
   assert.equal(queue.add(makeSong('', { assetId: 'sound-first' }), makeRules()).ok, false);
 });
+
+test('點歌：Error 101/150 無可嵌入備選時保留歌曲並提供官方網頁播放備援', () => {
+  kit.songQueue.clearQueue(false);
+  const messages = [];
+  const record = (message) => { if (message.type === 'music.play') messages.push(message.data); };
+  kit.runtime.on('message', record);
+  try {
+    kit.songQueue.add(makeSong('dddddddddd1'), makeRules());
+    kit.songQueue.add(makeSong('eeeeeeeeee1'), makeRules());
+    kit.runtime.playNext();
+    const first = messages.at(-1);
+    assert.equal(first.videoId, 'dddddddddd1');
+    kit.runtime.onAudioHostMessage('music.error', { requestId: first.requestId, code: 150, message: '禁止嵌入' });
+    const np = kit.runtime.nowPlayingState();
+    assert.equal(np.item.videoId, 'dddddddddd1');
+    assert.equal(np.status, 'paused');
+    assert.match(np.errorDetail, /https:\/\/www\.youtube\.com\/watch\?v=dddddddddd1/);
+    assert.equal(kit.songQueue.current().videoId, 'dddddddddd1');
+  } finally {
+    kit.runtime.off('message', record);
+    kit.songQueue.clearQueue(false);
+  }
+});
