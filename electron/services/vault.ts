@@ -52,9 +52,9 @@ class Vault {
       if (fs.existsSync(keyPath)) {
         const raw = fs.readFileSync(keyPath);
         if (this.safeStorage?.isEncryptionAvailable()) {
-          // 判斷是否為 DPAPI 包裹格式
-          if (raw.subarray(0, 4).toString('utf8') === 'DPAPI') {
-            return Buffer.from(this.safeStorage.decryptString(raw.subarray(4)), 'base64');
+          // 判斷是否為 DPAPI 包裹格式（'DPAPI' 長度為 5 bytes）
+          if (raw.subarray(0, 5).toString('utf8') === 'DPAPI') {
+            return Buffer.from(this.safeStorage.decryptString(raw.subarray(5)), 'base64');
           }
           // 舊版明文金鑰 → 立刻升級為 DPAPI 包裹
           const upgraded = Buffer.concat([
