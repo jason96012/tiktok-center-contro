@@ -23,6 +23,34 @@ export function pearCacheDir(): string {
   return path.join(dataRoot(), 'pear-desktop');
 }
 
+export function ensurePearApiServerConfig(): void {
+  const appData = process.env.APPDATA || path.join(process.env.HOME || process.cwd(), '.config');
+  const cfgDir = path.join(appData, 'YouTube Music');
+  const cfgFile = path.join(cfgDir, 'config.json');
+  try {
+    let existing: Record<string, unknown> = {};
+    if (fs.existsSync(cfgFile)) {
+      existing = JSON.parse(fs.readFileSync(cfgFile, 'utf8')) as Record<string, unknown>;
+    }
+    const plugins = (existing.plugins && typeof existing.plugins === 'object' ? existing.plugins : {}) as Record<string, unknown>;
+    const apiPlugin = (plugins['api-server'] && typeof plugins['api-server'] === 'object' ? plugins['api-server'] : {}) as Record<string, unknown>;
+    if (apiPlugin.enabled === true && apiPlugin.hostname === '127.0.0.1' && apiPlugin.port === 26538) {
+      return;
+    }
+    plugins['api-server'] = {
+      ...apiPlugin,
+      enabled: true,
+      hostname: '127.0.0.1',
+      port: 26538,
+      authStrategy: 'NONE'
+    };
+    fs.mkdirSync(cfgDir, { recursive: true });
+    fs.writeFileSync(cfgFile, JSON.stringify({ ...existing, plugins }, null, 2), 'utf8');
+  } catch (err) {
+    logger.warn('pear', `自動寫入 Pear Desktop API 設定失敗：${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
 /**
  * Pear Desktop（MIT）程序生命週期管理器
  * 負責：
@@ -171,6 +199,7 @@ export class PearProcessManager {
 
   async start(): Promise<boolean> {
     this.stopping = false;
+    ensurePearApiServerConfig();
     const state = await this.adapter.getState();
     if (state.connected) {
       this.connected = true;

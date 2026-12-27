@@ -13,6 +13,7 @@ import AudiencePage from './pages/Audience.js';
 import OverlaysPage from './pages/Overlays.js';
 import AudioPage from './pages/Audio.js';
 import SettingsPage from './pages/Settings.js';
+import UpdatesPage from './pages/Updates.js';
 import DiagnosticsPage from './pages/Diagnostics.js';
 import TestCenterPage from './pages/TestCenter.js';
 import HelpPage from './pages/Help.js';
@@ -39,6 +40,7 @@ const NAV: NavItem[] = [
   { key: 'overlays', label: '直播圖層管理', icon: '▤', description: 'OBS / LIVE Studio 圖層', group: '功能' },
   { key: 'audio', label: '音訊控制中心', icon: '♬', description: '音量、閃避、測試精靈', group: '功能' },
   { key: 'settings', label: '系統設定', icon: '⚙', description: '帳號、金鑰、外觀', group: '系統' },
+  { key: 'updates', label: '軟體更新', icon: '↻', description: '版本檢查、更新通道', group: '系統' },
   { key: 'selftest', label: '測試中心', icon: '✓', description: '一鍵測試全部功能', group: '系統', advanced: false },
   { key: 'diagnostics', label: '診斷與修復', icon: '⛑', description: '一鍵檢查與修復', group: '系統', advanced: true },
   { key: 'help', label: '使用說明', icon: '?', description: '圖文教學與常見問題', group: '系統' }
@@ -56,6 +58,7 @@ const PAGES: Record<string, React.ComponentType> = {
   overlays: OverlaysPage,
   audio: AudioPage,
   settings: SettingsPage,
+  updates: UpdatesPage,
   selftest: TestCenterPage,
   diagnostics: DiagnosticsPage,
   help: HelpPage
