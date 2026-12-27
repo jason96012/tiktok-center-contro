@@ -1,0 +1,7 @@
+raw HTTP 200 bytes 200761
+has SIGI_STATE: true has captcha: true has LIVE: true
+html route error: Cannot read properties of undefined (reading 'getHtmlFromTikTokWebsite')
+connect error: UserOfflineError The requested user isn't online :(
+https://www.tiktok.com/live => 200 bytes 177453 uniqueIds 0 [] rooms []
+https://www.tiktok.com/api/live/list/?count=10 => 200 bytes 108 uniqueIds 0 [] rooms []
+https://www.tiktok.com/live?lang=zh-Hant => 200 bytes 177660 uniqueIds 0 [] rooms []

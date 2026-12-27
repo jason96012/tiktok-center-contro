@@ -1,0 +1,19 @@
+檔案：TikTokLiveAssistant-1.0.0-win-unpacked.zip
+大小：156.4 MB
+內容檔案數：106 個（含 dll、locales、resources、docs、tools、一鍵驗證.bat）
+SHA-256：fa63bf59c1ddcc08f1d54caf4094159e6932e4647c93c9024c739ef43e9ed31c
+產生時間：2026-12-27T10:00Z（最終建置，對應目前原始碼）
+建置指令：npm run dist:win:zip（electron-builder --win --x64 --dir + scripts/make-zip.mjs）
+
+個別檔案：
+f3645c20dddde2c7cb56a9b1d401fc19c191a4173be3a9dbd40fe27a4192b22a  TikTok LIVE 智慧直播助手.exe
+f051014fcfd9bfa853e5c22d8076b01b579d2f33f8d4dbd6db31d348cf927bb5  resources/app.asar
+
+核對方式（Windows PowerShell）：
+  Get-FileHash ".\TikTokLiveAssistant-1.0.0-win-unpacked.zip" -Algorithm SHA256
+
+注意：
+1. 這是完整免安裝資料夾（win-unpacked）：請整包解壓縮後執行 .exe，不要只拿出 exe（缺 dll 會開不起來）。
+2. 資料夾內已含「一鍵驗證.bat」與「verify-windows.ps1」，雙擊即可驗證；程式也接受 --selftest 參數。
+3. 未簽章，SmartScreen 可能提示「不明的發行者」，選「仍要執行」即可；不需要關閉防毒軟體。
+4. ZIP 不放在版本庫（156 MB），請用上面的指令重新產生；正式散布請用 GitHub Actions 產出的版本。

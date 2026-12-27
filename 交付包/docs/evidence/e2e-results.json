@@ -1,0 +1,61 @@
+{
+  "animation": {
+    "status": "REAL_PASS",
+    "layersBefore": 0,
+    "caption": "小美 送出 玫瑰",
+    "captionMatchesEvent": true,
+    "layersAfterCleanup": 0,
+    "stuckAnimations": null,
+    "rulesCount": null,
+    "pageErrors": []
+  },
+  "effectAudio": {
+    "status": "REAL_PASS",
+    "effectCountBefore": 0,
+    "effectCountAfter": 1,
+    "contextState": "running",
+    "sampleRate": 44100,
+    "rmsPeak": 0.15513,
+    "rmsNote": "量到實際訊號",
+    "pageErrors": []
+  },
+  "tts": {
+    "status": "REAL_PASS",
+    "engine": "edge",
+    "audioBytes": 23184,
+    "decodedAndPlaying": true,
+    "musicAppliedBefore": 70,
+    "musicAppliedDuringVoice": 21,
+    "musicAppliedAfter": 70,
+    "playerVolumeBefore": 70,
+    "playerVolumeDuringVoice": 21,
+    "playerVolumeAfter": 70,
+    "duckingDuringVoice": false,
+    "duckingAfterVoice": false,
+    "rmsPeak": 0.18013,
+    "rmsNote": "量到實際訊號"
+  },
+  "youtubePlayback": {
+    "status": "REAL_PASS",
+    "title": "Big Buck Bunny 60fps 4K - Official Blender Foundation Short Film",
+    "videoId": "aqz-KE-bpKQ",
+    "positionSec": 2,
+    "playerState": 1,
+    "playerTime": 2.6250279752044676,
+    "playerVolume": 21,
+    "note": "播放器實際前進，代表真的有播放"
+  },
+  "tokenScoping": {
+    "status": "REAL_PASS",
+    "overlayTokenApiStatus": 401,
+    "overlayTokenWriteStatus": 401,
+    "audioTokenApiStatus": 401,
+    "apiTokenStatus": 200,
+    "overlayPageStatus": 200
+  },
+  "overlayUrlStability": {
+    "status": "REAL_PASS",
+    "tokenUnchanged": true,
+    "oldUrlStillWorks": 200
+  }
+}

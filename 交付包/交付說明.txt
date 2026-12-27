@@ -1,0 +1,95 @@
+直播助手 1.0.0 — 交付包說明
+更新：2026-12-27（第二階段完成）
+=====================================================
+
+一、這個壓縮檔裡有什麼
+---------------------
+交付包/
+  README.md            專案總覽與目前狀態（一眼看重點）
+  PROGRESS.md          這一輪做了什麼、修了什麼、證據在哪
+  TASKS.md             任務清單（勾選＝有證據）
+  TEST_MATRIX.md       需求 ↔ 驗證對照表（五種狀態嚴格區分）
+  KNOWN_ISSUES.md      還存在的問題與限制（含已修復紀錄）
+  HANDOVER.md          技術交接（架構、指令、決策、別重踩的坑）
+  docs/                使用者文件
+      01-使用說明.md
+      02-首次設定教學.md
+      03-測試報告.md（第一階段紀錄，已標註）
+      04-已知問題與限制.md（第一階段紀錄，已標註）
+      05-技術架構與選型理由.md
+      06-開發計畫與任務清單.md（第一階段紀錄，已標註）
+      07-建置打包與自動更新.md
+      08-LIVE-Studio-設定教學.md ← 直播軟體設定，全繁體中文、不需 OBS
+      evidence/        實際測試證據
+          selftest-report.md   測試中心 18 項即時報告（Markdown）
+          selftest-live.json   同一份報告的原始 JSON
+          e2e-results.json     端對端三條鏈結果
+          e2e-animation-gift.png  送禮動畫在圖層實際渲染的截圖
+          recon-1.txt / recon-edge-tts.txt / tiktok-probe.txt  連線能力探測紀錄
+          windows-build.md     Windows 免安裝版建置證據與 SHA-256
+      screenshots/     10 張介面截圖（含「10-測試中心.png」）
+  tools/
+      一鍵驗證.bat          Windows 雙擊即可驗證（一般使用者用）
+      verify-windows.ps1    實際執行檢查的腳本
+  來源與校驗/
+      TikTokLiveAssistant-1.0.0-source.zip        完整原始碼（2.9 MB）
+      TikTokLiveAssistant-1.0.0-source.zip.sha256.txt
+      TikTokLiveAssistant-1.0.0-win-unpacked.zip.sha256.txt  ← Windows 免安裝版的校驗值
+
+二、Windows 免安裝版（156.4 MB）不在這個壓縮檔裡
+-----------------------------------------------
+原因：那個 ZIP 本身 156 MB，放進來會讓這個交付包變成 160 MB，不利傳輸與保存。
+取得方式（三選一）：
+
+1) 直接下載（本機預覽服務提供）：
+   http://127.0.0.1:17777/downloads/TikTokLiveAssistant-1.0.0-win-unpacked.zip
+   同一個資料夾也有 source.zip：
+   http://127.0.0.1:17777/downloads/TikTokLiveAssistant-1.0.0-source.zip
+   （若你用瀏覽器預覽網址開啟控制台，把網址後面接 /downloads/… 即可）
+
+2) 自己產生（需要 Node.js）：
+   npm ci
+   npm run dist:win:zip
+   → release/win-unpacked/ 與 release/TikTokLiveAssistant-1.0.0-win-unpacked.zip（含 .sha256.txt）
+
+3) GitHub Actions：.github/workflows/build-windows.yml（在 Windows runner 上產出 ZIP 與安裝程式）
+
+核對值（本次建置）：
+   ZIP      fa63bf59c1ddcc08f1d54caf4094159e6932e4647c93c9024c739ef43e9ed31c
+   exe      f3645c20dddde2c7cb56a9b1d401fc19c191a4173be3a9dbd40fe27a4192b22a
+   app.asar f051014fcfd9bfa853e5c22d8076b01b579d2f33f8d4dbd6db31d348cf927bb5
+   PowerShell 核對：Get-FileHash ".\TikTokLiveAssistant-1.0.0-win-unpacked.zip" -Algorithm SHA256
+
+三、怎麼用（一般使用者）
+---------------------
+1. 下載並「整包解壓縮」Windows 免安裝版（不要只拿出 exe，會缺 dll）。
+2. 雙擊「一鍵驗證.bat」→ 20～40 秒後桌面會出現「直播助手-測試報告-*.md」。
+3. 開程式 → 照「docs/02-首次設定教學.md」完成設定。
+4. 加直播圖層 → 照「docs/08-LIVE-Studio-設定教學.md」（TikTok LIVE Studio 為主，不需要 OBS）。
+
+四、目前測試結果（2026-12-27 實測，可重跑）
+------------------------------------------
+  npm test                 57 / 57 通過
+  npm run test:storage      7 / 7 通過（並行寫入、SIGKILL、磁碟滿、損壞還原、清理、效能）
+  npm run test:e2e          6 / 6 通過，全部 REAL_PASS
+  圖形化測試中心（一鍵 18 項） 14 REAL_PASS / 2 SIM_PASS / 0 FAIL / 1 NOT_TESTED / 1 BLOCKED
+  npm audit --omit=dev      0 漏洞（執行期）
+
+五、還沒完成的部分（已如實標記，沒有假裝通過）
+--------------------------------------------
+  NOT_TESTED  真實 TikTok 事件接收（需開播中的帳號＋Windows 實機）
+  NOT_TESTED  Windows 系統語音（SAPI）朗讀、Windows DPAPI 金鑰加密
+  NOT_TESTED  在真實 LIVE Studio 畫面中顯示圖層（只驗到圖層頁面與渲染）
+  BLOCKED     YouTube 關鍵字搜尋（需自備 Data API 金鑰；貼網址點歌不受影響）
+  BLOCKED     1／8／24 小時穩定度（沙箱資源不足，需 Windows 實機長時間）
+  BLOCKED     NSIS 安裝程式產出（本沙箱缺 wine／記憶體；設定與 CI 已備妥）
+
+六、安全與合規
+------------
+  - 圖層權杖只能看圖層，不能操作管理 API（實測回應 401）。
+  - 沒有系統憑證保護時，金鑰只留在記憶體、絕不寫出明文檔。
+  - 不使用任何繞過 YouTube 廣告／DRM 的方式；TikTok 只讀取事件，不送禮、不買幣。
+  - 安裝程式未簽章，SmartScreen 可能提示「不明的發行者」，選「仍要執行」即可；
+    本專案不要求、也不建議關閉防毒軟體。
+
+以上數字與狀態都與 TEST_MATRIX.md、docs/evidence/ 內的證據一致。

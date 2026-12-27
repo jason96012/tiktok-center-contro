@@ -1,0 +1,17 @@
+=== 1. tiktok-live-connector 套件狀態 ===
+{
+  "version": "2.6.0",
+  "time.modified": "2026-12-10T22:49:34.607Z",
+  "dist-tags": {
+    "alpha": "2.3.0-alpha3",
+    "beta": "2.3.0-beta1",
+    "latest": "2.6.0"
+  }
+}
+
+=== 2. Edge 線上語音（免金鑰）可用性 ===
+http=401 bytes=0
+parse fail Expecting value: line 1 column 1 (char 0)
+
+=== 3. npm audit ===
+vulnerabilities: {'info': 0, 'low': 0, 'moderate': 8, 'high': 3, 'critical': 1, 'total': 12}

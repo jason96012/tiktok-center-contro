@@ -1,0 +1,21 @@
+直播助手 1.0.0 完整原始碼
+-----------------------
+檔案：TikTokLiveAssistant-1.0.0-source.zip
+大小：2.9M（不含 node_modules／dist／release）
+SHA-256：3f9d5fede538539650abd9ebd5dee8f82daa9f2fde271b1ca24489e2a4f848aa
+產生時間：2026-12-27（含 TASKS/PROGRESS/TEST_MATRIX/KNOWN_ISSUES/HANDOVER、LIVE Studio 教學、一鍵驗證工具）
+
+內容：shared/、electron/、src/、overlay/、tests/、scripts/、tools/、docs/、設定檔
+
+還原開發環境：
+  npm ci
+  npm run build          # 建置主程序與前端
+  npm test               # 單元＋整合 57 項
+  npm run test:storage   # JSON 儲存耐久度 7 項
+  npm run test:e2e       # 端對端三條鏈 6 項
+
+Windows 免安裝版：
+  npm run dist:win:zip   # 產生 release/win-unpacked 與 ZIP + SHA-256
+
+核對方式（PowerShell）：
+  Get-FileHash ".\TikTokLiveAssistant-1.0.0-source.zip" -Algorithm SHA256
