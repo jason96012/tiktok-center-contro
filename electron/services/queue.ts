@@ -1,0 +1,313 @@
+import { EventEmitter } from 'node:events';
+import { queueFile } from './paths.js';
+import { readJson, writeJsonAtomic } from './store.js';
+import { logger } from './logger.js';
+import { containsProfanity, sanitizeUniqueId } from '../../shared/sanitize.js';
+import type { QueueItem, Song } from '../../shared/types.js';
+
+/**
+ * 點歌佇列引擎（純邏輯，可單獨測試）
+ * 規則集中在此，避免規則散落在 UI 與指令處理器裡。
+ */
+
+export interface QueueRules {
+  autoApprove: boolean;
+  vipPriority: boolean;
+  maxPerUser: number;
+  maxDurationSec: number;
+  duplicateFilter: boolean;
+  blacklistKeywords: string[];
+  cooldownSec: number;
+  profanityWords: string[];
+  isVip: (uniqueId: string) => boolean;
+  isBlacklisted: (uniqueId: string) => boolean;
+}
+
+export type AddResult =
+  | { ok: true; item: QueueItem; needsApproval: boolean; message: string }
+  | { ok: false; reason: string; code: AddFailureCode };
+
+export type AddFailureCode =
+  | 'BLACKLISTED'
+  | 'DUPLICATE'
+  | 'LIMIT_REACHED'
+  | 'TOO_LONG'
+  | 'KEYWORD_BLOCKED'
+  | 'COOLDOWN'
+  | 'INVALID';
+
+interface PersistShape {
+  items: QueueItem[];
+  currentId: string | null;
+  savedAt: number;
+}
+
+const MAX_ITEMS = 200;
+
+export class SongQueue extends EventEmitter {
+  private items: QueueItem[] = [];
+  private currentId: string | null = null;
+  private lastAddAt = new Map<string, number>();
+  private history: QueueItem[] = [];
+  private loaded = false;
+
+  load(): void {
+    if (this.loaded) return;
+    this.loaded = true;
+    const result = readJson<PersistShape>(
+      queueFile(),
+      () => ({ items: [], currentId: null, savedAt: Date.now() }),
+      (v) => typeof v === 'object' && v !== null && Array.isArray((v as PersistShape).items)
+    );
+    this.items = (result.value.items ?? []).filter((i) => i && typeof i.videoId === 'string').slice(0, MAX_ITEMS);
+    this.currentId = result.value.currentId ?? null;
+    // 上次關閉時正在播放的歌，下次啟動重新排回佇列最前面
+    const current = this.items.find((i) => i.id === this.currentId);
+    if (current && current.status === 'playing') {
+      current.status = 'queued';
+    }
+    logger.info('queue', `已載入佇列：${this.items.length} 首`);
+  }
+
+  private persist(): void {
+    writeJsonAtomic(queueFile(), {
+      items: this.items,
+      currentId: this.currentId,
+      savedAt: Date.now()
+    } satisfies PersistShape);
+    this.emit('changed', this.snapshot());
+  }
+
+  snapshot(): { items: QueueItem[]; currentId: string | null; current: QueueItem | null; history: QueueItem[] } {
+    this.load();
+    return {
+      items: this.items.map((i) => ({ ...i })),
+      currentId: this.currentId,
+      current: this.items.find((i) => i.id === this.currentId) ?? null,
+      history: this.history.slice(-30).map((i) => ({ ...i }))
+    };
+  }
+
+  size(): number {
+    return this.items.filter((i) => i.status === 'queued' || i.status === 'playing').length;
+  }
+
+  /** 加入點歌：回傳可讀的中文結果，指令處理器直接朗讀 */
+  add(song: Song, rules: QueueRules): AddResult {
+    this.load();
+    const requester = song.requestedBy;
+    const uniqueId = requester ? sanitizeUniqueId(requester.uniqueId) : '';
+
+    if (uniqueId && rules.isBlacklisted(uniqueId)) {
+      return { ok: false, reason: '你目前在黑名單中，無法點歌', code: 'BLACKLISTED' };
+    }
+
+    const haystack = `${song.title} ${song.channelTitle}`;
+    if (rules.blacklistKeywords.length && containsProfanity(haystack, rules.blacklistKeywords)) {
+      return { ok: false, reason: '這首歌含有禁止的關鍵字', code: 'KEYWORD_BLOCKED' };
+    }
+    if (rules.profanityWords.length && containsProfanity(haystack, rules.profanityWords)) {
+      return { ok: false, reason: '這首歌的名稱含有不適合的詞語', code: 'KEYWORD_BLOCKED' };
+    }
+
+    if (rules.duplicateFilter && this.items.some((i) => i.videoId === song.videoId && i.status !== 'played')) {
+      return { ok: false, reason: '這首歌已經在歌單裡了', code: 'DUPLICATE' };
+    }
+
+    if (uniqueId && rules.cooldownSec > 0) {
+      const last = this.lastAddAt.get(uniqueId) ?? 0;
+      const waitSec = Math.ceil((rules.cooldownSec * 1000 - (Date.now() - last)) / 1000);
+      if (waitSec > 0) {
+        return { ok: false, reason: `請等 ${waitSec} 秒後再點歌`, code: 'COOLDOWN' };
+      }
+    }
+
+    if (uniqueId && rules.maxPerUser > 0) {
+      const mine = this.items.filter(
+        (i) => i.requestedBy?.uniqueId === uniqueId && (i.status === 'queued' || i.status === 'pending_approval')
+      ).length;
+      if (mine >= rules.maxPerUser) {
+        return { ok: false, reason: `每人最多點 ${rules.maxPerUser} 首，你已經點滿了`, code: 'LIMIT_REACHED' };
+      }
+    }
+
+    if (rules.maxDurationSec > 0 && song.durationSec > rules.maxDurationSec) {
+      return {
+        ok: false,
+        reason: `歌曲長度超過 ${Math.round(rules.maxDurationSec / 60)} 分鐘限制`,
+        code: 'TOO_LONG'
+      };
+    }
+
+    if (this.items.length >= MAX_ITEMS) {
+      return { ok: false, reason: '歌單已滿，請稍後再點', code: 'INVALID' };
+    }
+
+    const isVip = requester ? rules.isVip(sanitizeUniqueId(requester.uniqueId)) : false;
+    const item: QueueItem = {
+      ...song,
+      id: `q-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
+      status: rules.autoApprove ? 'queued' : 'pending_approval',
+      priority: isVip && rules.vipPriority ? 100 : 0,
+      requestedBy: requester
+    };
+
+    this.items.push(item);
+    if (uniqueId) this.lastAddAt.set(uniqueId, Date.now());
+    this.sortQueue();
+    this.persist();
+
+    return {
+      ok: true,
+      item,
+      needsApproval: !rules.autoApprove,
+      message: rules.autoApprove
+        ? `已加入歌單：${song.title}`
+        : `已送出點歌，等待主播審核：${song.title}`
+    };
+  }
+
+  /** VIP 優先、先點先播 */
+  private sortQueue(): void {
+    this.items.sort((a, b) => {
+      if (a.status === 'playing' && b.status !== 'playing') return -1;
+      if (b.status === 'playing' && a.status !== 'playing') return 1;
+      if (a.priority !== b.priority) return b.priority - a.priority;
+      return a.addedAt - b.addedAt;
+    });
+  }
+
+  approve(id: string): boolean {
+    this.load();
+    const item = this.items.find((i) => i.id === id);
+    if (!item) return false;
+    item.status = 'queued';
+    this.sortQueue();
+    this.persist();
+    return true;
+  }
+
+  reject(id: string, reason = '主播未通過這首點歌'): boolean {
+    this.load();
+    const item = this.items.find((i) => i.id === id);
+    if (!item) return false;
+    item.status = 'rejected';
+    item.failReason = reason;
+    this.items = this.items.filter((i) => i.id !== id);
+    this.persist();
+    return true;
+  }
+
+  /** 取出下一首（同時設為 playing） */
+  takeNext(): QueueItem | null {
+    this.load();
+    const next = this.items.find((i) => i.status === 'queued');
+    if (!next) {
+      this.currentId = null;
+      this.persist();
+      return null;
+    }
+    for (const item of this.items) {
+      if (item.status === 'playing') item.status = 'skipped';
+    }
+    next.status = 'playing';
+    this.currentId = next.id;
+    this.sortQueue();
+    this.persist();
+    return next;
+  }
+
+  /** 目前播放的歌曲 */
+  current(): QueueItem | null {
+    this.load();
+    return this.items.find((i) => i.id === this.currentId) ?? null;
+  }
+
+  markFinished(status: 'played' | 'failed' | 'skipped', failReason?: string): void {
+    this.load();
+    const current = this.items.find((i) => i.id === this.currentId);
+    if (current) {
+      current.status = status;
+      current.playedAt = Date.now();
+      if (failReason) current.failReason = failReason;
+      this.history.push({ ...current });
+      if (this.history.length > 100) this.history.shift();
+      this.items = this.items.filter((i) => i.id !== current.id || status === 'failed');
+      if (status !== 'failed') this.items = this.items.filter((i) => i.id !== current.id);
+    }
+    this.currentId = null;
+    this.persist();
+  }
+
+  remove(id: string): boolean {
+    this.load();
+    const before = this.items.length;
+    this.items = this.items.filter((i) => i.id !== id);
+    if (this.items.length === before) return false;
+    if (this.currentId === id) this.currentId = null;
+    this.persist();
+    return true;
+  }
+
+  move(id: string, direction: -1 | 1): boolean {
+    this.load();
+    const index = this.items.findIndex((i) => i.id === id);
+    if (index < 0) return false;
+    const target = index + direction;
+    if (target < 0 || target >= this.items.length) return false;
+    const a = this.items[index]!;
+    const b = this.items[target]!;
+    this.items[index] = b;
+    this.items[target] = a;
+    this.persist();
+    return true;
+  }
+
+  /** 手動排序（圖形化拖曳） */
+  reorder(orderedIds: string[]): boolean {
+    this.load();
+    const map = new Map(this.items.map((i) => [i.id, i]));
+    const next: QueueItem[] = [];
+    for (const id of orderedIds) {
+      const item = map.get(id);
+      if (item) {
+        next.push(item);
+        map.delete(id);
+      }
+    }
+    for (const leftover of map.values()) next.push(leftover);
+    this.items = next;
+    this.persist();
+    return true;
+  }
+
+  clearQueue(keepCurrent = true): void {
+    this.load();
+    this.items = keepCurrent ? this.items.filter((i) => i.status === 'playing') : [];
+    if (!keepCurrent) this.currentId = null;
+    this.persist();
+  }
+
+  /** 使用者取消自己的點歌 */
+  cancelByUser(uniqueId: string): QueueItem | null {
+    this.load();
+    const id = sanitizeUniqueId(uniqueId);
+    const target = this.items.find((i) => i.requestedBy?.uniqueId === id && i.status !== 'playing');
+    if (!target) return null;
+    this.items = this.items.filter((i) => i.id !== target.id);
+    this.persist();
+    return target;
+  }
+
+  pendingApproval(): QueueItem[] {
+    this.load();
+    return this.items.filter((i) => i.status === 'pending_approval').map((i) => ({ ...i }));
+  }
+
+  queuedCountFor(uniqueId: string): number {
+    const id = sanitizeUniqueId(uniqueId);
+    return this.items.filter((i) => i.requestedBy?.uniqueId === id).length;
+  }
+}
+
+export const songQueue = new SongQueue();

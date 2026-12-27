@@ -1,0 +1,63 @@
+{
+  "name": "tiktok-live-assistant",
+  "productName": "TikTok LIVE 智慧直播助手",
+  "version": "1.0.1",
+  "description": "TikTok LIVE 智慧直播助手 - 整合點歌、語音朗讀、進場動畫、送禮特效與 OBS 串接的全自動直播控制台",
+  "main": "dist/main/main.js",
+  "author": {
+    "name": "TikTok LIVE 智慧直播助手",
+    "email": "support@example.com"
+  },
+  "license": "UNLICENSED",
+  "private": true,
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "typecheck": "tsc -p tsconfig.node.json --noEmit && tsc -p tsconfig.web.json --noEmit",
+    "build:main": "node scripts/build-main.mjs",
+    "build:web": "vite build",
+    "build": "npm run build:main && npm run build:web",
+    "start": "npm run build && electron .",
+    "serve:headless": "node scripts/headless.mjs",
+    "test": "npm run build && node scripts/build-tests.mjs && node --test tests/unit.test.mjs tests/integration.test.mjs",
+    "test:unit": "node scripts/build-tests.mjs && node --test tests/unit.test.mjs",
+    "test:ui": "node --test tests/ui.test.mjs",
+    "test:e2e": "node scripts/build-main.mjs && node --test tests/e2e.test.mjs",
+    "test:storage": "node scripts/build-tests.mjs && node --test tests/storage.test.mjs",
+    "test:soak": "node scripts/build-main.mjs && node --test tests/soak.test.mjs",
+    "dist:win": "npm run build && electron-builder --win --x64 --publish never",
+    "dist:win:zip": "npm run build && electron-builder --win --x64 --dir --publish never && node scripts/make-zip.mjs",
+    "dist:portable": "npm run build && electron-builder --win portable --x64 --publish never",
+    "preview": "node scripts/headless.mjs --build",
+    "icon": "node scripts/make-icon.mjs",
+    "verify:windows": "powershell -NoProfile -ExecutionPolicy Bypass -File tools/verify-windows.ps1",
+    "publish:downloads": "node scripts/publish-downloads.mjs"
+  },
+  "dependencies": {
+    "msedge-tts": "2.1.1",
+    "obs-websocket-js": "5.0.6",
+    "tiktok-live-connector": "2.6.0",
+    "ws": "8.23.4"
+  },
+  "devDependencies": {
+    "@types/node": "22.7.5",
+    "@types/react": "18.3.11",
+    "@types/react-dom": "18.3.0",
+    "@types/ws": "8.5.12",
+    "@vitejs/plugin-react": "4.3.4",
+    "autoprefixer": "10.4.20",
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0",
+    "esbuild": "0.24.2",
+    "playwright": "1.66.1",
+    "postcss": "8.4.49",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "tailwindcss": "3.4.17",
+    "typescript": "5.6.3",
+    "vite": "5.4.21",
+    "zustand": "4.5.5"
+  },
+  "overrides": {
+    "ws": "8.23.4"
+  }
+}

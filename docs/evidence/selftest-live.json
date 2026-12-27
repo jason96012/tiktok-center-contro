@@ -1,0 +1,258 @@
+{
+  "ranAt": 1798366765422,
+  "version": "1.0.1",
+  "platform": "linux 6.1.190+",
+  "checks": [
+    {
+      "id": "storage.atomic",
+      "category": "資料",
+      "name": "設定檔原子寫入與失敗保護",
+      "status": "REAL_PASS",
+      "detail": "寫入成功可讀回；模擬磁碟滿檔時舊資料完好",
+      "evidence": {
+        "wroteOnce": true,
+        "readBackStep": 1,
+        "faultWriteReturned": false,
+        "afterFaultStep": 1
+      },
+      "durationMs": 14
+    },
+    {
+      "id": "storage.backup",
+      "category": "資料",
+      "name": "自動備份與還原檔",
+      "status": "REAL_PASS",
+      "detail": "已建立備份（29 份可用）",
+      "evidence": {
+        "file": "/home/user/tiktok-live-assistant/.preview-data/backups/tla-backup-2026-12-27T10-19-15-207Z.json",
+        "bytes": 3941,
+        "backups": 29
+      },
+      "durationMs": 15
+    },
+    {
+      "id": "settings.file",
+      "category": "資料",
+      "name": "設定檔可讀寫",
+      "status": "REAL_PASS",
+      "detail": "設定檔正常（1.8 KB）",
+      "evidence": {
+        "bytes": 1805
+      },
+      "durationMs": 1
+    },
+    {
+      "id": "logs.health",
+      "category": "資料",
+      "name": "日誌與診斷紀錄",
+      "status": "REAL_PASS",
+      "detail": "目前有 2 個日誌檔（38 KB），超過上限會自動輪替",
+      "evidence": {
+        "files": 2,
+        "totalBytes": 38683
+      },
+      "durationMs": 1
+    },
+    {
+      "id": "tts.edge",
+      "category": "語音",
+      "name": "免金鑰雲端語音（Microsoft 曉臻）",
+      "status": "REAL_PASS",
+      "detail": "已實際合成 21024 bytes 台灣中文音檔（非 Google 官方語音）",
+      "evidence": {
+        "bytes": 21024,
+        "ms": 288,
+        "engine": "edge",
+        "voice": "zh-TW-HsiaoChenNeural"
+      },
+      "durationMs": 288
+    },
+    {
+      "id": "tts.queue",
+      "category": "語音",
+      "name": "語音佇列與優先權",
+      "status": "REAL_PASS",
+      "detail": "語音可正常進出佇列",
+      "evidence": {
+        "queued": true,
+        "queueLength": 1,
+        "engine": "edge"
+      },
+      "durationMs": 0
+    },
+    {
+      "id": "tts.playback",
+      "category": "語音",
+      "name": "語音實際播放（音訊主機）",
+      "status": "REAL_PASS",
+      "detail": "音訊主機已解碼並播放語音、回報播放結束（系統語音不可用（no-voices），改用 edge 引擎驗證播放）",
+      "evidence": {
+        "engine": "edge",
+        "bytes": 32832,
+        "fallback": "系統語音不可用（no-voices），改用 edge 引擎驗證播放"
+      },
+      "durationMs": 5749
+    },
+    {
+      "id": "audio.chain",
+      "category": "語音",
+      "name": "音訊混音鏈（音效／閃避）",
+      "status": "REAL_PASS",
+      "detail": "音訊主機完整播放這次測試音（開始 → 結束），混音鏈正常",
+      "evidence": {
+        "probeId": "tone-my5p4xt9"
+      },
+      "durationMs": 1250
+    },
+    {
+      "id": "youtube.oembed",
+      "category": "點歌",
+      "name": "貼網址點歌（不用金鑰）",
+      "status": "REAL_PASS",
+      "detail": "已向 YouTube 取得影片資訊：Big Buck Bunny 60fps 4K - Official Blend",
+      "evidence": {
+        "title": "Big Buck Bunny 60fps 4K - Official Blender Foundation Short Film",
+        "durationSec": 0,
+        "videoId": "aqz-KE-bpKQ"
+      },
+      "durationMs": 32
+    },
+    {
+      "id": "youtube.search",
+      "category": "點歌",
+      "name": "關鍵字搜尋（需 YouTube 金鑰）",
+      "status": "BLOCKED",
+      "detail": "尚未設定 YouTube Data API 金鑰，因此只能貼網址點歌",
+      "fix": "到「系統設定 → YouTube」按「取得免費金鑰」的 5 步教學，貼上金鑰後再測",
+      "durationMs": 0
+    },
+    {
+      "id": "youtube.playback",
+      "category": "點歌",
+      "name": "YouTube 實際播放",
+      "status": "REAL_PASS",
+      "detail": "官方播放器已開始播放且播放時間確實前進（未繞過廣告或限制）",
+      "evidence": {
+        "videoId": "aqz-KE-bpKQ",
+        "positionSec": 1
+      },
+      "durationMs": 1350
+    },
+    {
+      "id": "music.local",
+      "category": "點歌",
+      "name": "本機音樂（合規的背景音樂）",
+      "status": "REAL_PASS",
+      "detail": "已用本機檔案實際播放（enter-chime）：不需要 YouTube，也沒有播放器規範問題",
+      "evidence": {
+        "assetId": "asset-my4oosdg-f519ad",
+        "mime": "audio/wav",
+        "bytes": 132344
+      },
+      "durationMs": 102
+    },
+    {
+      "id": "tiktok.connect",
+      "category": "核心",
+      "name": "TikTok 直播連線",
+      "status": "SIM_PASS",
+      "detail": "目前使用「模擬直播模式」，所有事件都是系統產生的，不代表真實 TikTok 連線成功",
+      "evidence": {
+        "adapter": "simulator"
+      },
+      "fix": "要驗證真實連線，請在「系統設定 → TikTok」切換為「真實連線」並輸入帳號",
+      "durationMs": 0
+    },
+    {
+      "id": "animation.rules",
+      "category": "動畫",
+      "name": "動畫規則與音效素材",
+      "status": "REAL_PASS",
+      "detail": "4 條規則可用、4 個音效素材已就緒",
+      "evidence": {
+        "rules": 4,
+        "soundAssets": 4,
+        "hasSound": true
+      },
+      "durationMs": 7
+    },
+    {
+      "id": "overlay.page",
+      "category": "圖層",
+      "name": "本機圖層網址（LIVE Studio 用）",
+      "status": "REAL_PASS",
+      "detail": "固定的本機圖層網址可載入，且頁面含圖層舞台與程式（重啟後網址不變）",
+      "evidence": {
+        "http": 200,
+        "bytes": 867,
+        "hasStage": true,
+        "hasScript": true,
+        "url": "http://127.0.0.1:17777/overlay/view.html?t=***&type=entry"
+      },
+      "durationMs": 6
+    },
+    {
+      "id": "overlay.render",
+      "category": "圖層",
+      "name": "圖層實際連線與渲染",
+      "status": "REAL_PASS",
+      "detail": "圖層回報完整生命週期：收到 → 開始播放 → 正常結束 → 清理完成（殘留 0）",
+      "evidence": {
+        "probeId": "selftest-render-my5p4zxk",
+        "stages": [
+          "received",
+          "started",
+          "ended",
+          "cleaned"
+        ],
+        "overlayClients": 1,
+        "how": "client-confirmed",
+        "ownLayersAfter": 0,
+        "otherLayersOnStage": 1,
+        "note": "這是真實瀏覽器引擎載入的圖層頁面；LIVE Studio 內的最終顯示仍需 Windows 實機確認"
+      },
+      "durationMs": 1403
+    },
+    {
+      "id": "security.tokens",
+      "category": "安全",
+      "name": "權杖分級（圖層不能操作管理功能）",
+      "status": "REAL_PASS",
+      "detail": "圖層權杖已被拒絕呼叫管理 API",
+      "evidence": {
+        "status": 401
+      },
+      "durationMs": 3
+    },
+    {
+      "id": "security.secrets",
+      "category": "安全",
+      "name": "金鑰加密儲存（Windows DPAPI）",
+      "status": "NOT_TESTED",
+      "detail": "此環境沒有系統憑證保護機制（非 Windows），金鑰只存在記憶體、不會寫入明文",
+      "fix": "在 Windows 上執行時會自動使用 DPAPI；此項需在 Windows 實機驗證",
+      "durationMs": 1
+    },
+    {
+      "id": "network.resilience",
+      "category": "穩定度",
+      "name": "網路斷線處理（故障注入）",
+      "status": "SIM_PASS",
+      "detail": "以無效位址模擬斷線：請求失敗被安全接住，程式與設定仍正常（這是模擬，不是真的拔網路線）",
+      "evidence": {
+        "graceful": true,
+        "stillAlive": true
+      },
+      "fix": "實機斷網測試請在 Windows 上拔掉網路線後觀察狀態列",
+      "durationMs": 7
+    }
+  ],
+  "summary": {
+    "REAL_PASS": 15,
+    "SIM_PASS": 2,
+    "FAIL": 0,
+    "NOT_TESTED": 1,
+    "BLOCKED": 1
+  },
+  "totalMs": 10229
+}

@@ -1,0 +1,117 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    color-scheme: dark;
+  }
+  html.light {
+    color-scheme: light;
+  }
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  body {
+    @apply bg-ink-900 text-slate-100 antialiased;
+    font-feature-settings: 'tnum' off;
+  }
+  html.light body {
+    @apply bg-slate-100 text-slate-900;
+  }
+  ::selection {
+    @apply bg-brand-500/40;
+  }
+  /* 捲軸：細、低調，符合控制台風格 */
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-thumb {
+    @apply rounded-full bg-white/10;
+  }
+  html.light ::-webkit-scrollbar-thumb {
+    @apply bg-black/15;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  :focus-visible {
+    @apply outline-none ring-2 ring-brand-400 ring-offset-2 ring-offset-ink-900;
+  }
+  html.light :focus-visible {
+    @apply ring-offset-slate-100;
+  }
+}
+
+@layer components {
+  .panel {
+    @apply rounded-2xl border border-white/[0.07] bg-ink-850/80 shadow-panel backdrop-blur;
+  }
+  html.light .panel {
+    @apply border-black/[0.07] bg-white/90;
+  }
+  .panel-tight {
+    @apply rounded-xl border border-white/[0.06] bg-ink-800/70;
+  }
+  html.light .panel-tight {
+    @apply border-black/[0.06] bg-slate-50;
+  }
+  .label {
+    @apply text-[13px] font-medium text-slate-400;
+  }
+  html.light .label {
+    @apply text-slate-500;
+  }
+  .input {
+    @apply w-full rounded-xl border border-white/10 bg-ink-800 px-3.5 py-2.5 text-sm text-slate-100 placeholder:text-slate-500 transition focus:border-brand-400/70 focus:outline-none;
+  }
+  html.light .input {
+    @apply border-black/10 bg-white text-slate-900 placeholder:text-slate-400;
+  }
+  .btn {
+    @apply inline-flex select-none items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold transition active:scale-[0.985] disabled:cursor-not-allowed disabled:opacity-40;
+  }
+  .btn-primary {
+    @apply bg-brand-500 text-white shadow-glow hover:bg-brand-400;
+  }
+  .btn-ghost {
+    @apply border border-white/10 bg-white/[0.04] text-slate-200 hover:bg-white/[0.08];
+  }
+  html.light .btn-ghost {
+    @apply border-black/10 bg-white text-slate-700 hover:bg-slate-50;
+  }
+  .btn-danger {
+    @apply border border-coral/30 bg-coral/10 text-coral hover:bg-coral/20;
+  }
+  .chip {
+    @apply inline-flex items-center gap-1.5 rounded-full border border-white/10 px-2.5 py-1 text-[11px] font-medium;
+  }
+  html.light .chip {
+    @apply border-black/10;
+  }
+  .divide-line {
+    @apply divide-y divide-white/[0.06];
+  }
+  html.light .divide-line {
+    @apply divide-black/[0.06];
+  }
+}
+
+/* 減少動畫模式：尊重系統設定與使用者開關 */
+.reduce-motion *,
+.reduce-motion *::before,
+.reduce-motion *::after {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation-duration: 0.001ms !important;
+    transition-duration: 0.001ms !important;
+  }
+}

@@ -1,0 +1,515 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const kit = await import('../dist/test/testkit.js');
+
+/* ============================ 輸入清理 ============================ */
+
+test('sanitize: 移除控制字元與零寬字元', () => {
+  const dirty = '你\u0000好\u200B世\u202E界';
+  assert.equal(kit.sanitizeText(dirty), '你好世界');
+});
+
+test('sanitize: HTML 轉義，阻擋 XSS', () => {
+  assert.equal(kit.escapeHtml('<img src=x onerror=alert(1)>'), '&lt;img src=x onerror=alert(1)&gt;');
+  assert.equal(kit.escapeHtml('"quote"'), '&quot;quote&quot;');
+});
+
+test('sanitize: 暱稱不可偽造系統訊息', () => {
+  assert.equal(kit.sanitizeNickname('系統:管理員'), '管理員');
+  assert.equal(kit.sanitizeNickname('小明\n第二行'), '小明 第二行');
+});
+
+test('sanitize: uniqueId 只保留安全字元並轉小寫', () => {
+  assert.equal(kit.sanitizeUniqueId('@My_User.Name!'), 'my_user.name');
+  assert.equal(kit.sanitizeUniqueId('../../etc/passwd'), '....etcpasswd');
+});
+
+test('sanitize: 路徑穿越偵測', () => {
+  assert.equal(kit.safeFileName('../../evil.exe'), 'evil.exe');
+  assert.equal(kit.safeFileName('C:\\Windows\\system32\\cmd.exe'), 'cmd.exe');
+  assert.ok(!kit.isInsideRoot('/data/assets', '/data/assets-evil/x.png'));
+  assert.ok(kit.isInsideRoot('/data/assets', '/data/assets/a.png'));
+});
+
+test('sanitize: YouTube 網址解析（含短網址、shorts、時間戳）', () => {
+  assert.deepEqual(kit.parseYouTubeUrl('https://www.youtube.com/watch?v=dQw4w9WgXcQ'), {
+    kind: 'video',
+    videoId: 'dQw4w9WgXcQ',
+    playlistId: undefined,
+    startSec: undefined
+  });
+  assert.equal(kit.parseYouTubeUrl('https://youtu.be/dQw4w9WgXcQ?t=30').startSec, 30);
+  assert.equal(kit.parseYouTubeUrl('https://www.youtube.com/shorts/dQw4w9WgXcQ').videoId, 'dQw4w9WgXcQ');
+  assert.equal(kit.parseYouTubeUrl('https://www.youtube.com/playlist?list=PL123').kind, 'playlist');
+  assert.equal(kit.parseYouTubeUrl('https://evil.example.com/watch?v=dQw4w9WgXcQ').kind, 'invalid');
+  assert.equal(kit.parseYouTubeUrl('javascript:alert(1)').kind, 'invalid');
+  assert.equal(kit.parseYouTubeUrl('隨便亂打').kind, 'invalid');
+});
+
+test('sanitize: 指令型留言判斷與不雅詞遮罩', () => {
+  assert.ok(kit.isCommandComment('點歌 晴天'));
+  assert.ok(kit.isCommandComment('/help'));
+  assert.ok(!kit.isCommandComment('主播你好'));
+  assert.equal(kit.maskSensitive('你這個白痴', ['白痴']), '你這個＊＊');
+});
+
+/* ============================ 錯誤訊息 ============================ */
+
+test('errors: 所有錯誤代碼都有中文標題與解決步驟', () => {
+  for (const [code, entry] of Object.entries(kit.ERROR_CATALOG)) {
+    assert.ok(entry.title.length > 0, `${code} 缺少標題`);
+    assert.ok(entry.message.length > 0, `${code} 缺少說明`);
+    assert.ok(Array.isArray(entry.steps) && entry.steps.length > 0, `${code} 缺少解決步驟`);
+    // 標題可以出現品牌名稱，但不得出現技術術語
+    const brandAllowed = /TikTok|YouTube|Google|OBS|Windows|LIVE Studio|VIP|API|Microsoft/g;
+    const withoutBrands = entry.title.replace(brandAllowed, '');
+    assert.ok(!/[A-Za-z]{3,}/.test(withoutBrands), `${code} 標題含英文技術字：${entry.title}`);
+  }
+});
+
+test('errors: 技術錯誤可被分類成中文錯誤代碼', () => {
+  assert.equal(kit.classifyError(new Error('API key not valid')), 'E_YT_KEY_INVALID');
+  assert.equal(kit.classifyError(new Error('quota exceeded')), 'E_YT_QUOTA_EXCEEDED');
+  assert.equal(kit.classifyError(new Error('getaddrinfo ENOTFOUND')), 'E_NETWORK_OFFLINE');
+  assert.equal(kit.classifyError(new Error('listen EADDRINUSE')), 'E_PORT_IN_USE');
+  assert.equal(kit.classifyError(new Error('unknown thing')), 'E_UNKNOWN');
+});
+
+/* ============================ 事件匯流排 ============================ */
+
+test('bus: 重複事件會被去重', () => {
+  const { bus } = kit;
+  const before = bus.stats().droppedByDedupe;
+  const event = { id: 'same-id-1', type: 'comment', ts: Date.now(), source: 'simulator' };
+  assert.equal(bus.publish(event), true);
+  assert.equal(bus.publish(event), false);
+  assert.ok(bus.stats().droppedByDedupe > before);
+});
+
+test('bus: 每秒事件上限生效（防洗版）', async () => {
+  const { bus } = kit;
+  let accepted = 0;
+  for (let index = 0; index < 300; index += 1) {
+    if (bus.publish({ id: `rate-${index}-${Math.random()}`, type: 'comment', ts: Date.now(), source: 'simulator' })) {
+      accepted += 1;
+    }
+  }
+  assert.ok(accepted <= 60, `每秒上限失效，接受了 ${accepted} 筆`);
+  assert.ok(accepted > 0);
+});
+
+test('bus: 監聽者拋出例外不會中斷其他監聽者', async () => {
+  const { bus } = kit;
+  // 等速率視窗重置，避免上一個測試把每秒上限用滿
+  await new Promise((resolve) => setTimeout(resolve, 1100));
+  let secondCalled = false;
+  const off1 = bus.onEvent(() => {
+    throw new Error('故意失敗');
+  });
+  const off2 = bus.onEvent(() => {
+    secondCalled = true;
+  });
+  bus.publish({ id: `isolation-${Date.now()}`, type: 'member', ts: Date.now(), source: 'simulator' });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  off1();
+  off2();
+  assert.equal(secondCalled, true);
+});
+
+/* ============================ 點歌佇列 ============================ */
+
+function makeRules(overrides = {}) {
+  return {
+    autoApprove: true,
+    vipPriority: true,
+    maxPerUser: 2,
+    maxDurationSec: 600,
+    duplicateFilter: true,
+    blacklistKeywords: [],
+    cooldownSec: 0,
+    profanityWords: [],
+    isVip: () => false,
+    isBlacklisted: () => false,
+    ...overrides
+  };
+}
+
+function makeSong(videoId, extra = {}) {
+  return {
+    id: `yt-${videoId}`,
+    videoId,
+    title: `歌曲 ${videoId}`,
+    channelTitle: '頻道',
+    durationSec: 200,
+    thumbnailUrl: '',
+    source: 'search',
+    addedAt: Date.now(),
+    ...extra
+  };
+}
+
+test('queue: 正常加入、VIP 優先、順序正確', () => {
+  const queue = new kit.SongQueue();
+  queue.load();
+  queue.clearQueue(false);
+  const normal = queue.add(makeSong('aaaaaaaaaa1', { requestedBy: { uniqueId: 'a', nickname: 'A', isVip: false } }), makeRules());
+  assert.equal(normal.ok, true);
+  queue.add(makeSong('aaaaaaaaaa2', { requestedBy: { uniqueId: 'b', nickname: 'B', isVip: true } }), makeRules({ isVip: (id) => id === 'b' }));
+  const snapshot = queue.snapshot();
+  assert.equal(snapshot.items[0].requestedBy.uniqueId, 'b', 'VIP 應排在最前面');
+  assert.equal(snapshot.items[0].priority, 100);
+});
+
+test('queue: 重複歌曲被過濾', () => {
+  const queue = new kit.SongQueue();
+  queue.load();
+  queue.clearQueue(false);
+  queue.add(makeSong('bbbbbbbbbb1'), makeRules());
+  const again = queue.add(makeSong('bbbbbbbbbb1'), makeRules());
+  assert.equal(again.ok, false);
+  assert.equal(again.code, 'DUPLICATE');
+});
+
+test('queue: 每人點歌數量上限', () => {
+  const queue = new kit.SongQueue();
+  queue.load();
+  queue.clearQueue(false);
+  const rules = makeRules({ maxPerUser: 1 });
+  const requester = { uniqueId: 'same_user', nickname: '同人', isVip: false };
+  assert.equal(queue.add(makeSong('cccccccccc1', { requestedBy: requester }), rules).ok, true);
+  const second = queue.add(makeSong('cccccccccc2', { requestedBy: requester }), rules);
+  assert.equal(second.ok, false);
+  assert.equal(second.code, 'LIMIT_REACHED');
+});
+
+test('queue: 歌曲長度限制', () => {
+  const queue = new kit.SongQueue();
+  queue.load();
+  queue.clearQueue(false);
+  const result = queue.add(makeSong('dddddddddd1', { durationSec: 3600 }), makeRules({ maxDurationSec: 600 }));
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'TOO_LONG');
+});
+
+test('queue: 關鍵字黑名單與黑名單觀眾', () => {
+  const queue = new kit.SongQueue();
+  queue.load();
+  queue.clearQueue(false);
+  const blocked = queue.add(makeSong('eeeeeeeeee1', { title: '禁止歌曲' }), makeRules({ blacklistKeywords: ['禁止'] }));
+  assert.equal(blocked.code, 'KEYWORD_BLOCKED');
+  const banned = queue.add(makeSong('eeeeeeeeee2', { requestedBy: { uniqueId: 'bad', nickname: '壞人', isVip: false } }), makeRules({ isBlacklisted: (id) => id === 'bad' }));
+  assert.equal(banned.code, 'BLACKLISTED');
+});
+
+test('queue: 審核模式需要審核，通過後才會播放', () => {
+  const queue = new kit.SongQueue();
+  queue.load();
+  queue.clearQueue(false);
+  const result = queue.add(makeSong('ffffffffff1'), makeRules({ autoApprove: false }));
+  assert.equal(result.ok, true);
+  assert.equal(result.needsApproval, true);
+  assert.equal(queue.pendingApproval().length, 1);
+  assert.equal(queue.takeNext(), null, '未審核的歌曲不應被播放');
+  queue.approve(result.item.id);
+  const next = queue.takeNext();
+  assert.equal(next?.videoId, 'ffffffffff1');
+});
+
+test('queue: 取下一首、標記完成、取消點歌', () => {
+  const queue = new kit.SongQueue();
+  queue.load();
+  queue.clearQueue(false);
+  queue.add(makeSong('gggggggggg1', { requestedBy: { uniqueId: 'u1', nickname: 'U1', isVip: false } }), makeRules());
+  const next = queue.takeNext();
+  assert.equal(next?.status, 'playing');
+  queue.markFinished('played');
+  assert.equal(queue.snapshot().history.length >= 1, true);
+  const second = queue.add(makeSong('gggggggggg2', { requestedBy: { uniqueId: 'u1', nickname: 'U1', isVip: false } }), makeRules());
+  assert.equal(second.ok, true);
+  const cancelled = queue.cancelByUser('u1');
+  assert.equal(cancelled?.videoId, 'gggggggggg2');
+});
+
+/* ============================ 動畫引擎 ============================ */
+
+test('animations: 規則比對（禮物名稱、數量門檻、指定觀眾）', () => {
+  const engine = new kit.AnimationEngine();
+  const played = [];
+  engine.on('play', (dispatch) => played.push(dispatch.animation.ruleName));
+  const baseRule = {
+    id: 'r1',
+    name: '熊貓特效',
+    enabled: true,
+    trigger: 'gift',
+    matchViewer: '',
+    matchGift: '熊貓',
+    minGiftCount: 1,
+    assetId: '',
+    position: 'center',
+    scale: 100,
+    durationSec: 2,
+    volume: 60,
+    cooldownSec: 0,
+    priority: 50
+  };
+  const giftEvent = {
+    id: 'gift-1',
+    type: 'gift',
+    ts: Date.now(),
+    source: 'simulator',
+    viewer: { userId: '1', uniqueId: 'v1', nickname: '測試' },
+    gift: { giftId: '1', name: '熊貓', comboCount: 2, diamondCount: 99, repeatEnd: true }
+  };
+  engine.handleEvent(giftEvent, [baseRule]);
+  assert.equal(played.length, 1);
+  engine.handleEvent({ ...giftEvent, id: 'gift-2', gift: { ...giftEvent.gift, name: '玫瑰' } }, [baseRule]);
+  assert.equal(played.length, 1, '不符合禮物名稱的規則不應觸發');
+  engine.clearAll();
+});
+
+test('animations: 冷卻時間內不重複觸發', () => {
+  const engine = new kit.AnimationEngine();
+  let count = 0;
+  engine.on('play', () => {
+    count += 1;
+  });
+  const rule = {
+    id: 'r2',
+    name: '進場',
+    enabled: true,
+    trigger: 'member',
+    matchViewer: '',
+    matchGift: '',
+    minGiftCount: 0,
+    assetId: '',
+    position: 'top',
+    scale: 100,
+    durationSec: 1,
+    volume: 50,
+    cooldownSec: 60,
+    priority: 50
+  };
+  const event = { id: 'm1', type: 'member', ts: Date.now(), source: 'simulator', viewer: { userId: '1', uniqueId: 'v1', nickname: 'A' } };
+  engine.handleEvent(event, [rule]);
+  engine.handleEvent({ ...event, id: 'm2' }, [rule]);
+  assert.equal(count, 1, '冷卻時間內只應觸發一次');
+  engine.clearAll();
+});
+
+test('animations: 同一事件 ID 只觸發一次（去重）', () => {
+  const engine = new kit.AnimationEngine();
+  let count = 0;
+  engine.on('play', () => {
+    count += 1;
+  });
+  const rule = { id: 'r3', name: '追蹤', enabled: true, trigger: 'follow', matchViewer: '', matchGift: '', minGiftCount: 0, assetId: '', position: 'bottom', scale: 100, durationSec: 1, volume: 50, cooldownSec: 0, priority: 50 };
+  const event = { id: 'same-event', type: 'follow', ts: Date.now(), source: 'simulator', viewer: { userId: '1', uniqueId: 'v1', nickname: 'A' } };
+  engine.handleEvent(event, [rule]);
+  engine.handleEvent(event, [rule]);
+  assert.equal(count, 1);
+  engine.clearAll();
+});
+
+test('animations: 同時播放上限與逾時自動清理', async () => {
+  const engine = new kit.AnimationEngine();
+  const rule = { id: 'r4', name: '測試', enabled: true, trigger: 'member', matchViewer: '', matchGift: '', minGiftCount: 0, assetId: '', position: 'top', scale: 100, durationSec: 0.05, volume: 50, cooldownSec: 0, priority: 50 };
+  for (let index = 0; index < 12; index += 1) {
+    engine.triggerRule(rule, { uniqueId: `v${index}`, nickname: `V${index}` });
+  }
+  assert.ok(engine.stats().active <= 4, '同時播放數量超過上限');
+  await new Promise((resolve) => setTimeout(resolve, 2500));
+  assert.equal(engine.stats().active, 0, '逾時動畫應被自動清理');
+});
+
+/* ============================ 語音服務 ============================ */
+
+test('tts: 佇列優先權與逾時清理', () => {
+  const service = new kit.TtsService();
+  const options = { engine: 'webspeech', voiceId: 'webspeech', rate: 1, pitch: 0, volume: 80, fallbackChain: ['webspeech'], maxQueueLength: 5 };
+  service.enqueue('普通留言', 'comment', options);
+  service.enqueue('系統訊息', 'system', options, { priority: 90 });
+  const next = service.next();
+  assert.equal(next?.text, '系統訊息', '高優先權應先被取出');
+});
+
+test('tts: 短時間內的重複留言只朗讀一次', () => {
+  const service = new kit.TtsService();
+  const options = { engine: 'webspeech', voiceId: 'webspeech', rate: 1, pitch: 0, volume: 80, fallbackChain: ['webspeech'], maxQueueLength: 10 };
+  assert.ok(service.enqueue('重複留言', 'comment', options, { viewerUniqueId: 'u1' }));
+  assert.equal(service.enqueue('重複留言', 'comment', options, { viewerUniqueId: 'u1' }), null);
+});
+
+test('tts: 句型替換與敏感詞遮罩', () => {
+  const service = new kit.TtsService();
+  assert.equal(service.prepareText('歡迎 {nickname} 來到直播間', { nickname: '小明' }, []), '歡迎 小明 來到直播間');
+  assert.equal(service.prepareText('{nickname} 是白痴', { nickname: '小明' }, ['白痴']), '小明 是＊＊');
+});
+
+test('tts: 沒有金鑰時自動退回免金鑰引擎', async () => {
+  const service = new kit.TtsService();
+  const result = await service.synthesize('測試', {
+    engine: 'google',
+    voiceId: 'cmn-TW-Wavenet-A',
+    rate: 1,
+    pitch: 0,
+    volume: 80,
+    fallbackChain: ['webspeech'],
+    maxQueueLength: 5
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.engine, 'webspeech', '應自動切換到免金鑰備援');
+});
+
+/* ============================ 指令處理 ============================ */
+
+test('commands: 指令解析', () => {
+  assert.equal(kit.parseCommand('點歌 晴天').kind, 'request');
+  assert.equal(kit.parseCommand('點歌 晴天').argument, '晴天');
+  assert.equal(kit.parseCommand('!歌單').kind, 'list');
+  assert.equal(kit.parseCommand('現在播放').kind, 'now');
+  assert.equal(kit.parseCommand('取消點歌').kind, 'cancel');
+  assert.equal(kit.parseCommand('切歌').kind, 'skip');
+  assert.equal(kit.parseCommand('主播你好').kind, 'none');
+});
+
+test('commands: 非管理員不能切歌', async () => {
+  const replies = [];
+  const handled = await kit.handleCommentCommand(
+    { id: 'c1', type: 'comment', ts: Date.now(), source: 'simulator', comment: '切歌', viewer: { userId: '1', uniqueId: 'normal', nickname: '路人' } },
+    {
+      searchSongs: async () => [],
+      lookupVideo: async () => null,
+      addToQueue: () => ({ ok: true, message: '' }),
+      listQueue: () => [],
+      currentItem: () => null,
+      cancelMyRequest: () => null,
+      skipCurrent: () => ({ ok: true, message: '已切歌' }),
+      isAdmin: () => false,
+      isBlacklisted: () => false,
+      reply: (text) => replies.push(text),
+      feed: () => undefined
+    }
+  );
+  assert.equal(handled, true);
+  assert.match(replies[0], /管理員/);
+});
+
+test('commands: 點歌指令會加入佇列並回覆', async () => {
+  const replies = [];
+  let added = null;
+  const handled = await kit.handleCommentCommand(
+    { id: 'c2', type: 'comment', ts: Date.now(), source: 'simulator', comment: '點歌 晴天', viewer: { userId: '1', uniqueId: 'fan', nickname: '粉絲' } },
+    {
+      searchSongs: async () => [makeSong('hhhhhhhhhh1', { title: '晴天' })],
+      lookupVideo: async () => null,
+      addToQueue: (song) => {
+        added = song;
+        return { ok: true, message: '已加入歌單：晴天' };
+      },
+      listQueue: () => [],
+      currentItem: () => null,
+      cancelMyRequest: () => null,
+      skipCurrent: () => ({ ok: true, message: '' }),
+      isAdmin: () => false,
+      isBlacklisted: () => false,
+      reply: (text) => replies.push(text),
+      feed: () => undefined
+    }
+  );
+  assert.equal(handled, true);
+  assert.equal(added.requestedBy.uniqueId, 'fan');
+  assert.match(replies[0], /已加入歌單/);
+});
+
+test('commands: 指令留言不會被朗讀', () => {
+  assert.equal(kit.shouldReadAloud('點歌 晴天', true), false);
+  assert.equal(kit.shouldReadAloud('主播好漂亮', true), true);
+});
+
+/* ============================ 儲存 ============================ */
+
+test('store: 原子寫入與備份還原（模擬檔案損壞）', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tla-store-'));
+  const file = path.join(dir, 'settings.json');
+  kit.writeJsonAtomic(file, { version: 1, value: 'good' });
+  // 再寫一次會產生備份
+  kit.writeJsonAtomic(file, { version: 1, value: 'second' });
+  fs.writeFileSync(file, '{ 壞掉的 JSON');
+  const result = kit.readJson(file, () => ({ version: 0, value: 'default' }), (v) => typeof v === 'object' && v !== null);
+  assert.equal(result.recovered, true);
+  assert.ok(['good', 'second'].includes(result.value.value), '應從備份還原');
+});
+
+test('store: 深層合併保留舊欄位並補上新欄位', () => {
+  const merged = kit.deepMerge({ a: 1, nested: { x: 1, y: 2 } }, { nested: { y: 3 } });
+  assert.equal(merged.a, 1);
+  assert.equal(merged.nested.x, 1);
+  assert.equal(merged.nested.y, 3);
+});
+
+/* ============================ 熔斷 ============================ */
+
+test('retry: 指數退避與次數上限', async () => {
+  let attempts = 0;
+  await assert.rejects(
+    kit.withRetry(
+      async () => {
+        attempts += 1;
+        throw new Error('always fail');
+      },
+      { attempts: 3, baseDelayMs: 5, label: 'test' }
+    )
+  );
+  assert.equal(attempts, 3, '重試次數應受限');
+});
+
+test('retry: 熔斷器在連續失敗後開啟，冷卻後恢復', async () => {
+  const breaker = new kit.CircuitBreaker('test', 2, 100);
+  breaker.failure();
+  breaker.failure();
+  assert.equal(breaker.isOpen, true);
+  assert.throws(() => breaker.assertClosed());
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  assert.equal(breaker.isOpen, false);
+  breaker.success();
+});
+
+/* ============================ 音訊路由 ============================ */
+
+test('audio: 音樂閃避與恢復', () => {
+  const router = new kit.AudioRouter();
+  router.apply({ masterVolume: 100, musicVolume: 80, voiceVolume: 90, effectVolume: 70, duckPercent: 25, fadeMs: 300, limiterEnabled: true });
+  assert.equal(router.mix().music, 80);
+  router.duck('voice');
+  assert.equal(router.mix().ducking, true);
+  assert.equal(router.mix().music, 20, '閃避時音樂應降到 80 × 25%');
+  router.unduck('voice');
+  assert.equal(router.resetDucking(), 0);
+});
+
+test('audio: 殘留閃避可被 Watchdog 清除', () => {
+  const router = new kit.AudioRouter();
+  router.apply({ masterVolume: 100, musicVolume: 60, voiceVolume: 90, effectVolume: 70, duckPercent: 20, fadeMs: 200, limiterEnabled: true });
+  router.duck('voice');
+  router.duck('effect');
+  const cleared = router.resetDucking();
+  assert.equal(cleared, 2);
+  assert.equal(router.mix().music, 60);
+});
+
+/* ============================ 設定預設值 ============================ */
+
+test('defaults: 預設設定可通過正規化且欄位完整', () => {
+  const settings = kit.createDefaultSettings();
+  assert.equal(settings.version, kit.SETTINGS_SCHEMA_VERSION);
+  assert.equal(typeof settings.tts.welcomeTemplate, 'string');
+  assert.ok(Array.isArray(settings.profanityWords));
+  assert.equal(settings.overlays.entry.enabled, true);
+  for (const value of Object.values(settings.audio)) {
+    assert.notEqual(value, undefined);
+  }
+});

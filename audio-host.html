@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="utf-8" />
+    <title>音訊主機（音樂播放器／語音／音效）</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #0a0b10;
+        color: #cbd5e1;
+        font-family: 'Microsoft JhengHei UI', system-ui, sans-serif;
+        font-size: 12px;
+      }
+      body {
+        display: flex;
+        flex-direction: column;
+      }
+      header {
+        padding: 8px 12px;
+        border-bottom: 1px solid #1e2637;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        font-size: 12.5px;
+        color: #93a3c4;
+      }
+      header strong {
+        color: #e6ecff;
+      }
+      #stage {
+        padding: 10px 12px 0;
+      }
+      /* YouTube 官方規範：播放器必須可見、不得小於 200×200，且不可被遮蓋或變透明。
+         這裡固定 16:9、最小 320×180，並保留官方控制列。 */
+      #playerFrame {
+        position: relative;
+        width: 100%;
+        max-width: 100%;
+        aspect-ratio: 16 / 9;
+        min-width: 320px;
+        min-height: 180px;
+        border-radius: 10px;
+        overflow: hidden;
+        background: #05060a;
+        border: 1px solid #1e2637;
+      }
+      #player,
+      #player iframe {
+        position: absolute;
+        inset: 0;
+        width: 100% !important;
+        height: 100% !important;
+        border: 0;
+      }
+      #localPlayer {
+        width: 100%;
+        margin-top: 8px;
+      }
+      #hint {
+        margin: 8px 12px 0;
+        padding: 8px 10px;
+        border-radius: 8px;
+        background: #14203a;
+        border: 1px solid #24365c;
+        color: #bcd0ff;
+        line-height: 1.55;
+        display: none;
+      }
+      #hint.show {
+        display: block;
+      }
+      #log {
+        margin: 8px 12px 12px;
+        padding: 8px 10px;
+        border-radius: 8px;
+        background: #0f1626;
+        border: 1px solid #1a2337;
+        white-space: pre-wrap;
+        line-height: 1.55;
+        color: #8fa2c4;
+        overflow: auto;
+        flex: 1;
+        min-height: 60px;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <span><strong>音樂播放器</strong>（可見的官方播放器，符合 YouTube 規範）</span>
+      <span id="mode">待命</span>
+    </header>
+    <div id="stage">
+      <div id="playerFrame"><div id="player"></div></div>
+      <audio id="localPlayer" controls preload="auto"></audio>
+    </div>
+    <div id="hint">
+      若音樂沒有開始，請在這個視窗按一下播放器的播放鍵一次即可（瀏覽器要求先有一次手動操作）。
+      這個視窗可以縮到旁邊，但請不要關掉，關掉就沒有音樂與語音了。
+    </div>
+    <div id="log"></div>
+    <script type="module" src="/src/audio-host.ts"></script>
+  </body>
+</html>

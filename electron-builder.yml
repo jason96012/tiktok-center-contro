@@ -1,0 +1,74 @@
+appId: com.tiktoklive.assistant
+productName: TikTok LIVE 智慧直播助手
+copyright: Copyright © 2026 TikTok LIVE 智慧直播助手
+
+directories:
+  output: release
+  buildResources: build
+
+files:
+  - dist/main/**/*
+  - dist/web/**/*
+  - package.json
+  - "!**/*.map"
+
+extraResources:
+  - from: resources/default-assets
+    to: default-assets
+  - from: docs
+    to: docs
+  - from: tools
+    to: tools
+
+# 一鍵驗證工具直接放在 .exe 旁邊，使用者雙擊就能驗證（不用找資料夾）
+extraFiles:
+  - from: tools
+    to: .
+    filter:
+      - "**/*"
+
+
+asar: true
+compression: normal
+
+win:
+  icon: build/icon.ico
+  target:
+    - target: nsis
+      arch: [x64]
+    - target: portable
+      arch: [x64]
+  artifactName: "TikTokLiveAssistant-Setup-${version}-${arch}.${ext}"
+  requestedExecutionLevel: asInvoker
+  legalTrademarks: ""
+
+nsis:
+  oneClick: true
+  perMachine: false
+  allowElevation: false
+  allowToChangeInstallationDirectory: false
+  createDesktopShortcut: always
+  createStartMenuShortcut: true
+  shortcutName: TikTok LIVE 智慧直播助手
+  runAfterFinish: true
+  deleteAppDataOnUninstall: false
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
+  installerHeaderIcon: build/icon.ico
+  language: "1028"
+  installerLanguages:
+    - zh_TW
+  multiLanguageInstaller: false
+  include: build/installer.nsh
+  differentialPackage: false
+
+portable:
+  artifactName: "TikTokLiveAssistant-Portable-${version}.${ext}"
+
+publish:
+  provider: generic
+  url: https://updates.example.com/tiktok-live-assistant
+  channel: latest
+
+electronDownload:
+  mirror: https://npmmirror.com/mirrors/electron/

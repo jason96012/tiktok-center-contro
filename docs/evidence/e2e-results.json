@@ -1,0 +1,61 @@
+{
+  "animation": {
+    "status": "REAL_PASS",
+    "layersBefore": 0,
+    "caption": "小美 送出 玫瑰",
+    "captionMatchesEvent": true,
+    "layersAfterCleanup": 0,
+    "stuckAnimations": null,
+    "rulesCount": null,
+    "pageErrors": []
+  },
+  "effectAudio": {
+    "status": "REAL_PASS",
+    "effectCountBefore": 0,
+    "effectCountAfter": 2,
+    "contextState": "running",
+    "sampleRate": 44100,
+    "rmsPeak": 0.18486,
+    "rmsNote": "量到實際訊號",
+    "pageErrors": []
+  },
+  "tts": {
+    "status": "REAL_PASS",
+    "engine": "edge",
+    "audioBytes": 14688,
+    "decodedAndPlaying": true,
+    "musicAppliedBefore": 70,
+    "musicAppliedDuringVoice": 21,
+    "musicAppliedAfter": 70,
+    "playerVolumeBefore": 70,
+    "playerVolumeDuringVoice": 21,
+    "playerVolumeAfter": 70,
+    "duckingDuringVoice": false,
+    "duckingAfterVoice": false,
+    "rmsPeak": 0.20318,
+    "rmsNote": "量到實際訊號"
+  },
+  "youtubePlayback": {
+    "status": "FAIL",
+    "title": null,
+    "videoId": null,
+    "positionSec": 0,
+    "playerState": -1,
+    "playerTime": 0,
+    "playerVolume": 70,
+    "note": "播放器未前進（此環境受限）"
+  },
+  "tokenScoping": {
+    "status": "REAL_PASS",
+    "overlayTokenApiStatus": 401,
+    "overlayTokenWriteStatus": 401,
+    "audioTokenApiStatus": 401,
+    "apiTokenStatus": 200,
+    "overlayPageStatus": 200
+  },
+  "overlayUrlStability": {
+    "status": "REAL_PASS",
+    "tokenUnchanged": true,
+    "oldUrlStillWorks": 200
+  }
+}

@@ -1,0 +1,27 @@
+直播助手 1.0.1 — Windows 免安裝版
+
+放在這個資料夾的檔案：
+  TikTokLiveAssistant-1.0.1-win-unpacked.tar.xz   116.2 MB（182, 內容與正式發布的 ZIP 完全相同）
+  解壓.bat                                        雙擊即可解壓
+
+為什麼是 .tar.xz 而不是 .zip？
+  Windows 完整版 ZIP 是 156.9 MB，超過這裡的單檔上限（128 MB），
+  所以改用壓縮率更好的 tar.xz（116 MB），內容一模一樣（exe 與 app.asar 的 SHA-256 已核對相同）。
+
+怎麼用（三步）：
+  1. 把 tar.xz 與「解壓.bat」下載到同一個資料夾。
+  2. 雙擊「解壓.bat」，會解出 win-unpacked 資料夾（Windows 10 1803 以後內建 tar，不需另外安裝）。
+     若你的電腦沒有 tar，用 7-Zip 右鍵解壓也可以。
+  3. 進入 win-unpacked → 執行「TikTok LIVE 智慧直播助手.exe」。
+     想先確認環境就雙擊同一資料夾的「一鍵驗證.bat」。
+
+檔案內容核對值：
+  exe      SHA-256 = 88ca09f2cb6e168b855a2586eea7ab0e4f1f228e4879c9c325eb15589a3d0ca9
+  app.asar SHA-256 = 396cfe48e728232ce67142c73bf096f4adaa49916245b34a847a568cd0560316
+  同一份內容的 ZIP 版本：a2786f6441777d860a7d0002c7355c70a7a7e0870397d8c0393ae97ae1a76d32
+
+注意：
+  - 要整包解壓後再執行，不要只拿出 .exe（會缺 dll、locales）。
+  - 程式未簽章，SmartScreen 提示時選「仍要執行」即可。
+  - 音樂播放器視窗必須可見（合規要求）；純背景音樂請用程式內的「本機音樂」。
+  - 開播前建議先按：直播圖層管理 → LIVE Studio 一鍵檢查。
