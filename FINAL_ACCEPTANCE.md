@@ -1,32 +1,46 @@
-# FINAL_ACCEPTANCE.md — 最終整合驗收報告
+# 最終整合驗收報告（FINAL_ACCEPTANCE.md）
 
-> 驗收日期：2026-12-27 ｜ 工作分支：`arena/c2c07668-tiktok-center-contro` ｜ PR #1（開啟中，未合併，Base：`development/1.0.5`）
+- **分支**：`arena/c2c07668-tiktok-center-contro`
+- **功能凍結基準**：`6fe8f10`
+- **Pull Request**：PR #1（`OPEN`，未合併，未修改 `main` 或 `development/1.0.5`）
+- **日期**：2026-12-27
 
-## 一、核心修復總覽
+## 一、自動化驗證總覽
 
-| 項目 | 狀態 | 主要檔案 | Commit |
-| --- | --- | --- | --- |
-| P0-01 動畫粒子殘留、重複 ID、重複 `cleared`、`animationCleanupTimers`、納入 `overlay/**/*.ts` 型別檢查 | **PASS（CI 通過）** | `overlay/main.ts`、`electron/services/runtime.ts`、`tsconfig.web.json`、`tests/effects-regression.test.mjs` | `8a1dc06`、`ab1d265`、`c0c5a97`、`8bf1fb9` |
-| P0-02 YouTube Error 101/150 自動候選重試 + Electron 內建官方 `BrowserWindow` 備援 | **已實作未驗證（實機）** | `electron/services/runtime.ts`、`electron/main.ts` | `2cf121e`、`c6b8008` |
-| P0-03 三通道獨立音訊與 `audio.duckEnabled` 預設關閉（含 UI 開關） | **PASS（單元測試）** | `shared/types.ts`、`shared/defaults.ts`、`electron/services/audio.ts`、`src/pages/Audio.tsx` | `699e8f9`、`ff38748` |
-| P0-04 TTS 嚴格 FIFO 佇列（100 筆非同步順序錯亂零插隊／零重疊／零遺失） | **PASS（單元測試）** | `electron/services/tts.ts`、`tests/unit.test.mjs` | `bb41285`、`c97cbc2` |
-| P1-01/02/03 音效獨立控制、無音效安全降級、OGG 匯入、VIP 與 `{nickname}` 自訂文字 | **PASS（單元測試）** | `electron/services/animations.ts`、`src/pages/Effects.tsx` | `8a1dc06`、`a112981` |
-| P1 進場／送禮進階條件（粉絲條件、單個／累計鑽石門檻、連擊模式）+ UI 完整串接 | **PASS（單元測試）** | `shared/types.ts`、`electron/services/animations.ts`、`src/pages/Effects.tsx` | `0f1cd77`、`a112981` |
-| P1 Windows DPAPI `master.key` 5-byte 標頭修復 | **已修復（待實機）** | `electron/services/vault.ts` | `e453677` |
+| 項目 | 結果 | 證據 |
+| --- | --- | --- |
+| `npm run typecheck` | **PASS** | `6fe8f10` 零型別錯誤 |
+| `npm run build` | **PASS** | `dist/main` 與 `dist/web` 完整建置 |
+| `npm test`（完整單元 + 整合測試） | **PASS（73/73）** | 含 P0-01～P1-03、TTS FIFO、三通道音量、Pear Desktop、權限矩陣與 1,000 筆混合事件壓力測試 |
+| Windows 打包（含可攜式 Pear Desktop v3.12.1 + MIT 授權） | **PASS（`fe2e1d7`）** / **IN_PROGRESS（`6fe8f10`）** | Run [`52124487666`](https://github.com/jason96012/tiktok-center-contro/actions/runs/52124487666)（success）、Run [`52125601813`](https://github.com/jason96012/tiktok-center-contro/actions/runs/52125601813)（in_progress） |
+| Chromium 動畫回歸測試 | **PASS（`53ac462`）** / **IN_PROGRESS（`6fe8f10`）** | Run [`52125301791`](https://github.com/jason96012/tiktok-center-contro/actions/runs/52125301791)（success）、Run [`52125607889`](https://github.com/jason96012/tiktok-center-contro/actions/runs/52125607889)（in_progress） |
 
-## 二、自動化測試結果
+## 二、點歌權限與規則系統驗收矩陣
 
-- `npm run typecheck`：**PASS**（0 錯誤，含 `overlay/**/*.ts`）
-- `npm run build`：**PASS**（`dist/main`、`dist/web`）
-- `npm test`：**PASS**（**69 / 69**，含 2000 筆事件壓力測試、100 筆 TTS 非同步 FIFO、三通道獨立控制、粉絲／鑽石／連擊條件邊界測試）
-- `npm run test:storage`：**PASS**（**7 / 7**）
+| 檢查項目 | 狀態 | 說明 |
+| --- | --- | --- |
+| 唯一權威設定來源 `song-permissions.json` | **PASS** | 已移除 `SongPermissions.tsx` 獨立 `localStorage` |
+| HTTP API 權杖與驗證（`GET/POST /api/song-permissions`, `/reset`, `/simulate`） | **PASS** | 已接入 `electron/services/server.ts`，沿用既有權杖與 DNS rebinding 防護 |
+| 模擬測試不消耗正式權限／不修改佇列 | **PASS** | `/api/song-permissions/simulate` 呼叫 `checkPermission` 且未傳入 `consumeGrant: true` |
+| 身分矩陣、`UNKNOWN` 不推定、黑名單優先、主播最高權限 | **PASS** | 已由 `tests/unit.test.mjs` test 71 驗證 |
+| 送禮解鎖預設關閉、去重、連擊結束條件、消耗上限 | **PASS** | 已由 `tests/unit.test.mjs` test 72 與 `runtime.ts` `case 'gift'` 驗證 |
+| 投票跳歌綁定歌曲 ID、切歌自動重置 | **PASS** | `castVoteSkip(uniqueId, songId)` 已由 test 72 驗證 |
+| 中英文指令解析與 1,000 筆混合事件壓力測試 | **PASS** | 已由 `tests/unit.test.mjs` test 73 驗證 |
+| `runtime.ts` 正式攔截（`skip`/`pause`/`resume`/`clear`/`volume`/`vote_skip`） | **PASS** | 通過後端權限檢查才可執行 |
+| `priority` / `insert_now` / `cancel_own` / `remove_other` / `query_*` 全數由新引擎統一分派 | **PARTIAL** | 權限矩陣與指令解析已支援；部分操作目前仍透過既有 `handleCommentCommand` 處理 |
 
-## 三、誠實限制標記（`NOT_VERIFIED`）
+## 三、Pear Desktop 整合與 Windows 發行包
 
-因本沙箱為無頭 Linux（無實體音效卡、無 LIVE Studio / OBS、無真實 TikTok 開播環境），以下項目誠實標記為 **`NOT_VERIFIED`**：
-- Windows 10/11 乾淨環境安裝版 EXE / 免安裝版 ZIP 實機啟動與 `safeStorage` / DPAPI 加密讀寫。
-- Electron 內建 YouTube 官方網頁備援視窗之真實出聲、廣告／登入互動行為。
-- Music / SFX / TTS 三通道於 TikTok LIVE Studio / OBS 之實際音訊擷取與觀眾收聽。
-- 20 首跨語言真實歌曲與真實 TikTok 直播連線。
+- **已驗證開源播放器**：`pear-devs/pear-desktop` `v3.12.1`（MIT 授權）
+- **可攜式打包**：`.github/workflows/build-windows.yml` 下載並解壓縮 `youtube-music-3.12.1-x64.nsis.7z` 至 `resources/pear-desktop/`，並一併納入 MIT `LICENSE` 與 `THIRD_PARTY_NOTICE.txt`。
+- **`electron-builder.yml`**：已設定 `extraResources` 打包 `resources/pear-desktop`。
+- **下載與 SHA256SUMS.txt**：請至上述成功的 GitHub Actions Run [`52124487666`](https://github.com/jason96012/tiktok-center-contro/actions/runs/52124487666) 或待完成的 [`52125601813`](https://github.com/jason96012/tiktok-center-contro/actions/runs/52125601813) 下載 `windows-installers` 產物（內含 `.exe`、免安裝 `.zip` 與 `SHA256SUMS.txt`）。
 
-請下載最新 GitHub Actions `windows-installers`（EXE、ZIP、`SHA256SUMS.txt`）並依 `WINDOWS_ACCEPTANCE_CHECKLIST.md` 完成實機驗收。
+## 四、誠實保留之實機驗收項目（`NOT_VERIFIED`）
+
+以下項目受限於 Linux 無桌面／無真實帳號環境，**不以模擬測試代替真實驗收**：
+- Windows 10/11 實機解壓執行免安裝 ZIP 與安裝程式。
+- Pear Desktop 實機自動啟動、真實音訊輸出與連續 20 首歌播放（含 Error 101/150 受限曲目）。
+- 音樂／進場與送禮音效／TTS 三通道在 TikTok LIVE Studio 與 OBS 的同時輸出品質。
+- 真實 TikTok 直播間連線、觀眾身分（粉絲／粉絲團／訂閱／管理員）與真實送禮解鎖。
+- Windows DPAPI `safeStorage` 執行期加解密驗證。
