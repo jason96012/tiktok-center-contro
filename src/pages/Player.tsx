@@ -110,9 +110,17 @@ export default function PlayerPage(): JSX.Element {
                     </div>
                   </div>
                 </div>
-                <Button size="sm" variant="ghost" onClick={() => void addSearchedSong(song.videoId, song.title)}>
-                  加入佇列
-                </Button>
+                <div className="flex flex-wrap gap-1.5">
+                  <Button size="sm" onClick={() => void apiPost('/api/queue/add', { videoId: song.videoId, priority: true }).then(() => apiPost('/api/queue/skip', {})).then(() => toast({ kind: 'ok', title: `立即播放：${song.title}` }))}>
+                    立即播放
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={() => void apiPost('/api/queue/add', { videoId: song.videoId, priority: true }).then(() => toast({ kind: 'ok', title: `已設為下一首：${song.title}` }))}>
+                    下一首
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={() => void addSearchedSong(song.videoId, song.title)}>
+                    加入佇列
+                  </Button>
+                </div>
               </li>
             ))}
           </ul>
