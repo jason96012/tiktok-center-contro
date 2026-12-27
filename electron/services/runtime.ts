@@ -690,6 +690,10 @@ export class Runtime extends EventEmitter {
       })();
       return;
     }
+    if (item.assetId && pearManager.status().connected) {
+      // 雙向互斥：切換回本機音樂時停止 Pear Desktop
+      void pearManager.adapter.pause();
+    }
     this.emitMessage({
       target: 'audio',
       type: 'music.play',

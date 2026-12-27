@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -114,6 +114,15 @@ export class PearProcessManager {
       if (data.length < 1024 * 1024) throw new Error('下載檔案過小，可能已損毀');
       const sha256 = crypto.createHash('sha256').update(data).digest('hex');
       fs.writeFileSync(archivePath, data);
+      this.downloadState.phase = 'extracting';
+      try {
+        execFileSync('7z', ['x', archivePath, `-o${dir}`, '-y'], { stdio: 'ignore' });
+      } catch {
+        execFileSync('tar', ['-xf', archivePath, '-C', dir], { stdio: 'ignore' });
+      }
+      if (!this.resolveExecutable()) {
+        throw new Error('解壓縮後找不到 Pear Desktop 執行檔');
+      }
       fs.writeFileSync(metaPath, JSON.stringify({ version: PEAR_PINNED_VERSION, sha256, downloadedAt: Date.now() }, null, 2));
       this.downloadState = { ...this.downloadState, phase: 'ready', percent: 100 };
       return { ok: true, skipped: false, sha256 };
