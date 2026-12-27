@@ -594,6 +594,13 @@ export class Runtime extends EventEmitter {
     this.musicWaitingSince = 0;
     this.musicStalledSince = Date.now();
     this.triedCandidates.add(item.videoId);
+    if (!item.assetId && pearManager.status().connected) {
+      void (async () => {
+        await pearManager.adapter.setVolume(volume);
+        const enqueued = await pearManager.adapter.enqueueVideo(item.videoId, 'INSERT_AFTER_CURRENT_VIDEO');
+        if (enqueued) await pearManager.adapter.play();
+      })();
+    }
     this.emitMessage({
       target: 'audio',
       type: 'music.play',
@@ -609,6 +616,7 @@ export class Runtime extends EventEmitter {
       songQueue.markFinished('skipped');
       this.notify('播放', `已跳過：${current.title}（${reason}）`);
     }
+    if (pearManager.status().connected) void pearManager.adapter.next();
     this.emitMessage({ target: 'audio', type: 'music.stop' });
     this.nowPlaying = { ...this.nowPlaying, item: null, status: 'idle' };
     this.broadcastNowPlaying();
@@ -616,12 +624,14 @@ export class Runtime extends EventEmitter {
   }
 
   pauseMusic(): void {
+    if (pearManager.status().connected) void pearManager.adapter.pause();
     this.emitMessage({ target: 'audio', type: 'music.pause' });
     this.nowPlaying = { ...this.nowPlaying, status: 'paused' };
     this.broadcastNowPlaying();
   }
 
   resumeMusic(): void {
+    if (pearManager.status().connected) void pearManager.adapter.play();
     this.emitMessage({ target: 'audio', type: 'music.resume' });
     if (this.nowPlaying.item) this.nowPlaying = { ...this.nowPlaying, status: 'loading' };
     this.broadcastNowPlaying();
@@ -630,6 +640,7 @@ export class Runtime extends EventEmitter {
   setMusicVolume(volume: number): void {
     const v = Math.max(0, Math.min(100, Math.round(volume)));
     settings.patch({ youtube: { musicVolume: v } });
+    if (pearManager.status().connected) void pearManager.adapter.setVolume(v);
     this.emitMessage({ target: 'audio', type: 'music.volume', data: { volume: v } });
     this.nowPlaying = { ...this.nowPlaying, volume: v };
     this.broadcastNowPlaying();
