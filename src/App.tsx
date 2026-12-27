@@ -6,6 +6,7 @@ import HomePage from './pages/Home.js';
 import EventsPage from './pages/Events.js';
 import PlayerPage from './pages/Player.js';
 import QueuePage from './pages/Queue.js';
+import SongPermissionsPage from './pages/SongPermissions.js';
 import VoicePage from './pages/Voice.js';
 import EffectsPage from './pages/Effects.js';
 import AudiencePage from './pages/Audience.js';
@@ -31,6 +32,7 @@ const NAV: NavItem[] = [
   { key: 'events', label: '即時直播事件', icon: '≡', description: '進場、留言、送禮即時動態', group: '主要' },
   { key: 'player', label: 'YouTube 播放器', icon: '▶', description: '播放、暫停、音量', group: '功能' },
   { key: 'queue', label: '點歌佇列', icon: '☰', description: '審核、排序、優先點歌', group: '功能' },
+  { key: 'songPermissions', label: '點歌權限與規則', icon: '🛡', description: '身分矩陣、指令、送禮解鎖', group: '功能' },
   { key: 'voice', label: '語音朗讀', icon: '⚑', description: 'Google 小姐語音與句型', group: '功能' },
   { key: 'effects', label: '動畫特效管理', icon: '✦', description: '進場動畫、送禮特效', group: '功能' },
   { key: 'audience', label: 'VIP 與名單', icon: '★', description: 'VIP、管理員、黑名單', group: '功能' },
@@ -47,6 +49,7 @@ const PAGES: Record<string, React.ComponentType> = {
   events: EventsPage,
   player: PlayerPage,
   queue: QueuePage,
+  songPermissions: SongPermissionsPage,
   voice: VoicePage,
   effects: EffectsPage,
   audience: AudiencePage,
