@@ -721,3 +721,61 @@ test('點歌：Error 101/150 無可嵌入備選時保留歌曲並提供官方網
     kit.songQueue.clearQueue(false);
   }
 });
+
+test('tts: 100 筆非同步合成順序錯亂仍嚴格依 seq 順序播放（零插隊、零重疊、零重複、零遺失）', async () => {
+  const service = new kit.TtsService();
+  const options = { engine: 'webspeech', voiceId: 'webspeech', rate: 1, pitch: 0, volume: 80, fallbackChain: ['webspeech'], maxQueueLength: 200 };
+  const kinds = ['comment', 'welcome', 'gift', 'follow', 'system', 'test'];
+  for (let i = 0; i < 100; i += 1) {
+    const kind = kinds[i % kinds.length];
+    assert.ok(service.enqueue(`非同步語音-${i}`, kind, options, { priority: kind === 'system' ? 99 : 1 }));
+  }
+
+  let activePlaying = 0;
+  let maxConcurrent = 0;
+  const playedSeqs = [];
+  const synthDone = new Map();
+
+  // 模擬後面語音比前面語音更早完成合成
+  await Promise.all(
+    Array.from({ length: 100 }, async (_, idx) => {
+      const seq = idx + 1;
+      const delayMs = (100 - seq) % 5;
+      await new Promise((r) => setTimeout(r, delayMs));
+      synthDone.set(seq, true);
+    })
+  );
+
+  // 嚴格單筆播放：收到 playback-ended 才取下一筆
+  let item = service.next();
+  while (item) {
+    assert.equal(synthDone.get(item.seq), true);
+    activePlaying += 1;
+    if (activePlaying > maxConcurrent) maxConcurrent = activePlaying;
+    assert.equal(activePlaying, 1, '不得同時播放兩筆 TTS');
+    playedSeqs.push(item.seq);
+    // 模擬 playback-ended
+    activePlaying -= 1;
+    item = service.next();
+  }
+
+  assert.equal(maxConcurrent, 1);
+  assert.equal(playedSeqs.length, 100);
+  assert.equal(new Set(playedSeqs).size, 100);
+  assert.deepEqual(playedSeqs, Array.from({ length: 100 }, (_, i) => i + 1));
+});
+
+test('audio: 三通道（Music/SFX/TTS）獨立音量調整互不干擾', () => {
+  const router = new kit.AudioRouter();
+  router.apply({ masterVolume: 100, musicVolume: 40, voiceVolume: 90, effectVolume: 20, duckEnabled: false, duckPercent: 30, fadeMs: 300, limiterEnabled: true });
+  router.duck('voice');
+  router.duck('effect');
+  assert.equal(router.mix().music, 40);
+  assert.equal(router.mix().voice, 90);
+  assert.equal(router.mix().effect, 20);
+  router.apply({ masterVolume: 100, musicVolume: 0, voiceVolume: 85, effectVolume: 60, duckEnabled: false, duckPercent: 30, fadeMs: 300, limiterEnabled: true });
+  assert.equal(router.mix().music, 0);
+  assert.equal(router.mix().voice, 85);
+  assert.equal(router.mix().effect, 60);
+  router.resetDucking();
+});

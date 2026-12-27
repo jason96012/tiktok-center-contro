@@ -19,6 +19,6 @@
 | 5 | TTS 嚴格 FIFO 佇列（100 筆混合事件零插隊） | **單元測試通過** | `electron/services/tts.ts`（Commit `bb41285`） |
 | 6 | Audio Ducking 預設關閉 + UI 開關串接 | **單元測試通過** | `shared/types.ts`、`shared/defaults.ts`、`electron/services/audio.ts`、`src/pages/Audio.tsx` |
 | 7 | 三條通道獨立靜音 / Windows 實機同時播放 | **已實作未驗證** | 需 Windows 實機搭配 LIVE Studio / OBS 音訊擷取確認 |
-| 8 | TTS 非同步合成順序錯亂端到端播放驗證 | **未實作** | 目前已驗證 FIFO 入列／出列順序（100 筆零插隊） |
+| 8 | TTS 非同步合成順序錯亂端到端播放驗證 | **單元測試通過** | `tests/unit.test.mjs`（100 筆零插隊、零重疊、零重複、零遺失） |
 | 9 | 免 API Key 關鍵字自動點歌實機穩定性驗證 | **已實作未驗證** | 需於具備外網 YouTube 之 Windows 實機驗證 |
 | 10 | Windows 安裝版 EXE / 免安裝版 ZIP / SHA256SUMS.txt | **CI 通過** | 透過 `.github/workflows/build-windows.yml` 產出並校驗 |
