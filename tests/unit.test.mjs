@@ -4,7 +4,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+const unitData = fs.mkdtempSync(path.join(os.tmpdir(), 'tla-unit-'));
+process.env.TLA_DATA_DIR = unitData;
 const kit = await import('../dist/test/testkit.js');
+test.after(() => fs.rmSync(unitData, { recursive: true, force: true }));
 
 /* ============================ 輸入清理 ============================ */
 
