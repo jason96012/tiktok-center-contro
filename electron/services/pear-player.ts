@@ -95,8 +95,23 @@ export class PearPlayerAdapter {
     };
   }
 
+  async play(): Promise<boolean> {
+    return (await this.request('POST', '/api/v1/play')).ok;
+  }
+
+  async pause(): Promise<boolean> {
+    return (await this.request('POST', '/api/v1/pause')).ok;
+  }
+
   async togglePlay(): Promise<boolean> {
     return (await this.request('POST', '/api/v1/toggle-play')).ok;
+  }
+
+  async search(query: string): Promise<{ ok: boolean; data?: unknown; error?: string }> {
+    const clean = query.trim();
+    if (!clean) return { ok: false, error: '搜尋關鍵字不得為空' };
+    const res = await this.request('POST', '/api/v1/search', { query: clean });
+    return { ok: res.ok, data: res.data, error: res.error };
   }
 
   async next(): Promise<boolean> {
