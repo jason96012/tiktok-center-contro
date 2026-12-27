@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { dataRoot } from './paths.js';
@@ -8,6 +9,15 @@ import { logger } from './logger.js';
 export const PEAR_PINNED_VERSION = '3.12.1';
 export const PEAR_DOWNLOAD_URL =
   'https://github.com/pear-devs/pear-desktop/releases/download/v3.12.1/youtube-music-3.12.1-x64.nsis.7z';
+
+export interface PearDownloadState {
+  phase: 'idle' | 'downloading' | 'verifying' | 'extracting' | 'ready' | 'error';
+  percent: number;
+  bytesReceived: number;
+  totalBytes: number;
+  version: string;
+  error?: string;
+}
 
 export function pearCacheDir(): string {
   return path.join(dataRoot(), 'pear-desktop');
@@ -42,6 +52,80 @@ export class PearProcessManager {
   private connected = false;
   private lastError?: string;
   private stopping = false;
+  private downloadAbort: AbortController | null = null;
+  private downloadState: PearDownloadState = {
+    phase: 'idle',
+    percent: 0,
+    bytesReceived: 0,
+    totalBytes: 0,
+    version: PEAR_PINNED_VERSION
+  };
+
+  getDownloadState(): PearDownloadState {
+    return { ...this.downloadState };
+  }
+
+  cancelDownload(): void {
+    this.downloadAbort?.abort();
+    this.downloadAbort = null;
+    if (this.downloadState.phase === 'downloading') {
+      this.downloadState = { ...this.downloadState, phase: 'idle', error: '已取消下載' };
+    }
+  }
+
+  async ensureInstalled(): Promise<{ ok: boolean; skipped?: boolean; sha256?: string; error?: string }> {
+    const dir = pearCacheDir();
+    const metaPath = path.join(dir, 'meta.json');
+    if (this.resolveExecutable() && fs.existsSync(metaPath)) {
+      try {
+        const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as { version?: string; sha256?: string };
+        if (meta.version === PEAR_PINNED_VERSION) {
+          this.downloadState = { ...this.downloadState, phase: 'ready', percent: 100 };
+          return { ok: true, skipped: true, sha256: meta.sha256 };
+        }
+      } catch {
+        // meta corrupt -> re-download
+      }
+    }
+    fs.mkdirSync(dir, { recursive: true });
+    const archivePath = path.join(dir, `pear-desktop-${PEAR_PINNED_VERSION}.nsis.7z`);
+    this.downloadAbort = new AbortController();
+    this.downloadState = { phase: 'downloading', percent: 0, bytesReceived: 0, totalBytes: 0, version: PEAR_PINNED_VERSION };
+    try {
+      const res = await fetch(PEAR_DOWNLOAD_URL, { signal: this.downloadAbort.signal });
+      if (!res.ok) throw new Error(`下載失敗（HTTP ${res.status}）`);
+      const total = Number(res.headers.get('content-length') ?? 0);
+      this.downloadState.totalBytes = total;
+      const chunks: Buffer[] = [];
+      let received = 0;
+      const reader = res.body?.getReader();
+      if (!reader) throw new Error('回應串流不可用');
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const buf = Buffer.from(value);
+        chunks.push(buf);
+        received += buf.length;
+        this.downloadState.bytesReceived = received;
+        this.downloadState.percent = total > 0 ? Math.min(99, Math.round((received / total) * 100)) : 0;
+      }
+      const data = Buffer.concat(chunks);
+      this.downloadState.phase = 'verifying';
+      if (data.length < 1024 * 1024) throw new Error('下載檔案過小，可能已損毀');
+      const sha256 = crypto.createHash('sha256').update(data).digest('hex');
+      fs.writeFileSync(archivePath, data);
+      fs.writeFileSync(metaPath, JSON.stringify({ version: PEAR_PINNED_VERSION, sha256, downloadedAt: Date.now() }, null, 2));
+      this.downloadState = { ...this.downloadState, phase: 'ready', percent: 100 };
+      return { ok: true, skipped: false, sha256 };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.downloadState = { ...this.downloadState, phase: 'error', error: msg };
+      logger.warn('pear', `自動下載 Pear Desktop 失敗：${msg}`);
+      return { ok: false, error: msg };
+    } finally {
+      this.downloadAbort = null;
+    }
+  }
 
   constructor(baseUrl = 'http://127.0.0.1:26538', token?: string) {
     this.adapter = new PearPlayerAdapter({ baseUrl, token });

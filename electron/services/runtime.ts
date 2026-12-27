@@ -653,11 +653,13 @@ export class Runtime extends EventEmitter {
     this.musicStalledSince = Date.now();
     this.triedCandidates.add(item.videoId);
     if (!item.assetId && pearManager.status().connected) {
+      // 互斥播放：Pear Desktop 連線時僅交由 Pear Desktop 播放，避免雙重播放
       void (async () => {
         await pearManager.adapter.setVolume(volume);
         const enqueued = await pearManager.adapter.enqueueVideo(item.videoId, 'INSERT_AFTER_CURRENT_VIDEO');
         if (enqueued) await pearManager.adapter.play();
       })();
+      return;
     }
     this.emitMessage({
       target: 'audio',
