@@ -105,6 +105,8 @@ test('2+3. 程式被強制終止（SIGKILL）中斷寫入：資料不會損壞�
   assert.equal(typeof parsed.audio.musicVolume, 'number');
   assert.ok(ticks > 0, '子程序應確實寫入過資料');
 
+  // SIGKILL 的落點不固定，確保重啟測試每次都遇到未提交的暫存檔。
+  fs.writeFileSync(`${settingsFile()}.tmp`, '{ 未寫完');
   // 重新載入（模擬使用者下次開程式）
   const reloaded = kit.settings.load();
   assert.ok(reloaded.audio.musicVolume >= 0 && reloaded.audio.musicVolume <= 100);

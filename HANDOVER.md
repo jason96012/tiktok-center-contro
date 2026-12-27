@@ -130,3 +130,7 @@ npm run dist:win       # NSIS 安裝程式（需 Windows；沙箱 BLOCKED）
 - 圖層動畫的驗證事件是 `animation.lifecycle`（帶 id 與 stage）；只回報 `animation.ended` 不足以證明播放過。
 - 音訊主機的音效／語音事件都帶 id，自我測試靠 id 比對；新增事件請維持帶 id 的慣例。
 - 大型建置不要輸出到 `/tmp`（tmpfs 吃記憶體會 OOM），用 `/var/tmp` 或磁碟路徑。
+
+## 1.0.2 更新
+
+本版本的修改、回歸結果與待驗收項目見 [版本驗證與交接](docs/10-版本驗證與交接.md)。本頁其餘內容為上一版交接紀錄。

@@ -2,10 +2,13 @@
 name: 建置 Windows 安裝程式
 
 on:
-  push:
-    tags:
-      - 'v*'
   workflow_dispatch:
+  push:
+    branches:
+      - development/1.0.2
+
+permissions:
+  contents: read
 
 jobs:
   build:
@@ -33,9 +36,12 @@ jobs:
         run: npm run build
 
       - name: 打包安裝程式與免安裝版
-        run: npx electron-builder --win --x64 --publish never
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: npx --no-install electron-builder --win nsis --x64 --publish never
+      - name: 建立免安裝 ZIP
+        run: node scripts/make-zip.mjs
+
+      - name: 解壓並校驗交付檔案
+        run: ./tools/verify-windows-artifacts.ps1
 
       - name: 上傳產物
         uses: actions/upload-artifact@v4
@@ -44,4 +50,6 @@ jobs:
           path: |
             release/*.exe
             release/*.zip
+            release/SHA256SUMS.txt
+          if-no-files-found: error
           retention-days: 30

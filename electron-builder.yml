@@ -69,6 +69,3 @@ publish:
   provider: generic
   url: https://updates.example.com/tiktok-live-assistant
   channel: latest
-
-electronDownload:
-  mirror: https://npmmirror.com/mirrors/electron/

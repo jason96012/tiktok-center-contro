@@ -19,7 +19,7 @@ import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
 
 const root = path.resolve(import.meta.dirname, '..');
-const evidenceDir = path.join(root, 'docs', 'evidence');
+const evidenceDir = process.env.TLA_E2E_EVIDENCE_DIR || path.join(root, 'docs', 'evidence');
 const results = {};
 let proc;
 let browser;
@@ -76,6 +76,7 @@ before(async () => {
   await api('/api/assistant/start', 'POST', {});
 
   browser = await chromium.launch({
+    executablePath: process.env.TLA_CHROMIUM_EXECUTABLE,
     args: ['--autoplay-policy=no-user-gesture-required', '--mute-audio=false']
   });
 });
@@ -107,19 +108,23 @@ test('送禮事件 → 動畫在圖層實際渲染 → 自動清理（附截圖�
   const emit = await api('/api/simulate', 'POST', { type: 'gift', nickname: '小美', uniqueId: 'mei888', giftName: '玫瑰', count: 3 });
   assert.equal(emit.status, 200);
 
-  await page.waitForSelector('.anim-layer', { timeout: 8000 });
-  const rendered = await page.locator('.anim-layer').first().innerText();
-  const hasCaption = /小美|玫瑰/.test(rendered);
+  const layer = page.locator('.anim-layer').filter({ hasText: /小美.*玫瑰/ }).first();
+  await layer.waitFor({ state: 'visible', timeout: 8000 });
+  const rendered = await layer.innerText();
+  const animationId = await layer.getAttribute('data-anim-id');
+  assert.ok(animationId, '動畫應提供識別碼');
+  const hasCaption = /小美.*玫瑰/.test(rendered);
   await page.screenshot({ path: path.join(evidenceDir, 'e2e-animation-gift.png') });
 
   // 動畫應在時間到後自動移除（不留殘影）
-  await page.waitForTimeout(9000);
-  const after = await page.locator('.anim-layer').count();
+  const renderedLayer = page.locator(`.anim-layer[data-anim-id=${JSON.stringify(animationId)}]`);
+  await renderedLayer.waitFor({ state: 'detached', timeout: 10000 });
+  const after = await renderedLayer.count();
   const status = await api('/api/status');
   const stats = await api('/api/animation/rules');
 
   results.animation = {
-    status: 'REAL_PASS',
+    status: hasCaption && after === 0 && errors.length === 0 ? 'SIM_PASS' : 'FAIL',
     layersBefore: before,
     caption: rendered.replace(/\n/g, ' | '),
     captionMatchesEvent: hasCaption,
@@ -159,7 +164,7 @@ test('動畫音效 → 音訊主機解碼並播放（含實際訊號量測）', 
 
   results.effectAudio = {
     // 音效確實被送去解碼播放（effectCount 增加、AudioContext 運作中）
-    status: after > before && state.contextState === 'running' ? 'REAL_PASS' : 'FAIL',
+    status: after > before && state.contextState === 'running' && peak > 0.001 && errors.length === 0 ? 'SIM_PASS' : 'FAIL',
     effectCountBefore: before,
     effectCountAfter: after,
     contextState: state.contextState,

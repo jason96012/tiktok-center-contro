@@ -277,7 +277,18 @@ test('整合：壓力測試 2000 筆事件後服務仍正常（含每秒上限�
   const status = await api('/api/status');
   assert.equal(status.status, 200, '壓力測試後服務應仍存活');
   const diagnostics = await api('/api/diagnostics');
-  assert.equal(diagnostics.body.report.summary.fail, 0, '壓力測試後不應出現失敗項目');
+  assert.deepEqual(diagnostics.body.report.checks.filter((check) => check.id !== 'network' && check.status === 'fail'), [], '本機診斷不得出現失敗項目');
+  assert.ok(diagnostics.body.report.checks.some((check) => check.id === 'network'), '外部網路診斷應獨立列出');
+});
+
+test('整合：提前停止穩定度測試會產生 INTERRUPTED 報告', async () => {
+  const started = await api('/api/soak/start', { method: 'POST', body: { hours: 1 } });
+  assert.equal(started.body.ok, true);
+  const stopped = await api('/api/soak/stop', { method: 'POST', body: {} });
+  assert.equal(stopped.body.report.completed, false);
+  assert.equal(stopped.body.report.verdict, 'INTERRUPTED');
+  assert.ok(stopped.body.report.coveragePercent < 100);
+  assert.match(stopped.body.markdown, /INTERRUPTED/);
 });
 
 test('整合：診斷與一鍵修復可用', async () => {

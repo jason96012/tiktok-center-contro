@@ -69,7 +69,7 @@ interface SoakStatus {
 
 interface SoakReport {
   hours: number;
-  verdict: 'PASS' | 'WARN' | 'FAIL';
+  verdict: 'SIM_PASS' | 'INTERRUPTED' | 'FAIL' | 'PASS' | 'WARN';
   injectedEvents: number;
   recoveries: number;
   errors: number;
@@ -144,7 +144,7 @@ export default function TestCenter(): JSX.Element {
       link.download = `穩定度測試報告-${new Date().toISOString().slice(0, 10)}.md`;
       link.click();
       URL.revokeObjectURL(url);
-      toast({ kind: data.report.verdict === 'PASS' ? 'ok' : 'warn', title: `穩定度測試結果：${data.report.verdict}`, detail: '報告已下載' });
+      toast({ kind: data.report.verdict === 'SIM_PASS' ? 'ok' : 'warn', title: `穩定度測試結果：${data.report.verdict}`, detail: '報告已下載' });
     } catch (err) {
       toast({ kind: 'error', title: '停止失敗', detail: String(err) });
     } finally {

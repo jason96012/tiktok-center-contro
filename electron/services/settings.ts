@@ -37,6 +37,8 @@ class SettingsService extends EventEmitter {
     if (result.recovered) {
       logger.warn('settings', '設定檔已自動修復（可能是上次不正常關機造成）');
     }
+    // 上次寫入若中途終止，從已驗證的設定重新完成原子替換。
+    this.dirty ||= fs.existsSync(`${settingsFile()}.tmp`);
     this.persistNow();
     return this.value;
   }

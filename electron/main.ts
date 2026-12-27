@@ -73,7 +73,7 @@ function createMainWindow(): void {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
       webSecurity: true,
       spellcheck: false
     }
@@ -123,9 +123,9 @@ function createAudioWindow(): void {
     skipTaskbar: false,
     title: '音樂播放器與音訊主機（請保持開啟）',
     webPreferences: {
-      preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
+      sandbox: true,
       backgroundThrottling: false
     }
   });

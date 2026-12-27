@@ -71,6 +71,7 @@ export interface SoakReport {
   plannedMs: number;
   actualMs: number;
   completed: boolean;
+  coveragePercent: number;
   isolated: boolean;
   injectedEvents: number;
   recoveries: number;
@@ -85,11 +86,11 @@ export interface SoakReport {
   maxSongQueue: number;
   maxActiveAnimations: number;
   samples: SoakSample[];
-  verdict: 'PASS' | 'WARN' | 'FAIL';
+  verdict: 'SIM_PASS' | 'INTERRUPTED' | 'FAIL';
   conclusions: string[];
 }
 
-const SAMPLE_LIMIT = 2000;
+const SAMPLE_LIMIT = 24 * 60 * 60 / 5;
 
 class SoakRunner {
   private timer: NodeJS.Timeout | null = null;
@@ -104,6 +105,8 @@ class SoakRunner {
   private samples: SoakSample[] = [];
   private memoryStartMb = 0;
   private lastCpu = 0;
+  private previousCpu = process.cpuUsage();
+  private previousCpuAt = process.hrtime.bigint();
   private tickCount = 0;
 
   isRunning(): boolean {
@@ -138,6 +141,9 @@ class SoakRunner {
     this.errors = 0;
     this.samples = [];
     this.tickCount = 0;
+    this.lastCpu = 0;
+    this.previousCpu = process.cpuUsage();
+    this.previousCpuAt = process.hrtime.bigint();
     this.memoryStartMb = this.memoryMb();
     this.lastInjectionAt = 0;
     this.lastRecoveryAt = 0;
@@ -162,14 +168,17 @@ class SoakRunner {
 
   private memoryMb(): number {
     const usage = process.memoryUsage();
-    return Math.round((usage.heapUsed + usage.external) / 1024 / 1024);
+    return Math.round(usage.rss / 1024 / 1024);
   }
 
   private cpuPercent(): number {
-    // 以「這 5 秒用了多少 CPU 時間 / 經過時間」估算，避免依賴外部套件
     const usage = process.cpuUsage();
-    const elapsedMs = 5000;
-    const percent = ((usage.user + usage.system) / 1000 / elapsedMs) * 100;
+    const now = process.hrtime.bigint();
+    const elapsedUs = Number(now - this.previousCpuAt) / 1000;
+    const cpuUs = usage.user - this.previousCpu.user + usage.system - this.previousCpu.system;
+    const percent = elapsedUs > 0 ? cpuUs / elapsedUs * 100 : 0;
+    this.previousCpu = usage;
+    this.previousCpuAt = now;
     const smoothed = Math.round(percent * 10) / 10;
     this.lastCpu = smoothed;
     return smoothed;
@@ -211,7 +220,10 @@ class SoakRunner {
   /** 異常恢復演練：故意製造一次語音錯誤，看閃避是否在 3 秒內恢復 */
   private async recoveryDrill(): Promise<void> {
     this.lastRecoveryAt = Date.now();
+    if (audioRouter.mix().ducking || !this.isolationCheck().ok) return;
     try {
+      audioRouter.duck('voice');
+      if (!audioRouter.mix().ducking) throw new Error('未觀察到音樂閃避狀態');
       runtime.onAudioHostMessage('voice.error', { code: 'SOAK_DRILL' });
       const deadline = Date.now() + 3000;
       while (Date.now() < deadline) {
@@ -265,31 +277,33 @@ class SoakRunner {
   private buildReport(): SoakReport {
     const endedAt = Date.now();
     const memoryEndMb = this.memoryMb();
-    const memPeak = this.samples.reduce((max, s) => Math.max(max, s.memoryMb), this.memoryStartMb);
+    const memPeak = this.samples.reduce((max, s) => Math.max(max, s.memoryMb), Math.max(this.memoryStartMb, memoryEndMb));
     const cpuValues = this.samples.map((s) => s.cpuPercent);
     const cpuAvg = cpuValues.length ? Math.round((cpuValues.reduce((a, b) => a + b, 0) / cpuValues.length) * 10) / 10 : 0;
     const cpuPeak = cpuValues.length ? Math.max(...cpuValues) : 0;
     const plannedMs = this.hours * 3600_000;
     const actualMs = endedAt - this.startedAt;
-    const completed = plannedMs > 0 && actualMs >= plannedMs * 0.99;
+    const completed = plannedMs > 0 && actualMs >= plannedMs;
 
     const conclusions: string[] = [];
-    let verdict: SoakReport['verdict'] = 'PASS';
+    let verdict: SoakReport['verdict'] = 'SIM_PASS';
     const growth = Math.round((memoryEndMb - this.memoryStartMb) * 10) / 10;
     if (this.errors > 0) {
-      verdict = 'WARN';
-      conclusions.push(`發生 ${this.errors} 次異常（已自動恢復；請看日誌確認原因）`);
+      verdict = 'FAIL';
+      conclusions.push(`發生 ${this.errors} 次異常（請看日誌確認原因及恢復結果）`);
     }
     if (growth > 120) {
-      verdict = 'WARN';
+      verdict = 'FAIL';
       conclusions.push(`記憶體成長 ${growth} MB，超過 120 MB 的觀察門檻，建議延長測試再確認`);
     } else {
       conclusions.push(`記憶體成長 ${growth} MB（起始 ${this.memoryStartMb} MB、結束 ${memoryEndMb} MB、峰值 ${memPeak} MB）`);
     }
-    conclusions.push(`平均 CPU ${cpuAvg}%、峰值 ${cpuPeak}%（百分比為本程式相對於 5 秒區間的用量）`);
+    conclusions.push(`平均 CPU ${cpuAvg}%、峰值 ${cpuPeak}%（百分比為主程序相鄰取樣的 CPU 時間差 ÷ 單調時鐘時間差 × 100）`);
     conclusions.push(`事件注入 ${this.injected} 次，異常恢復演練成功 ${this.recoveries} 次`);
     if (!completed) conclusions.push(`測試未跑滿（預定 ${Math.round(plannedMs / 60000)} 分鐘，實際 ${Math.round(actualMs / 60000)} 分鐘）`);
-    if (this.samples.length < 2) verdict = 'WARN';
+    if (this.samples.length < 2) verdict = 'FAIL';
+
+    if (!completed) verdict = 'INTERRUPTED';
 
     return {
       kind: 'tiktok-live-assistant-soak',
@@ -300,6 +314,7 @@ class SoakRunner {
       plannedMs,
       actualMs,
       completed,
+      coveragePercent: plannedMs > 0 ? Math.min(100, Math.floor(actualMs / plannedMs * 1000) / 10) : 0,
       isolated: this.isolationCheck().ok,
       injectedEvents: this.injected,
       recoveries: this.recoveries,
@@ -313,7 +328,7 @@ class SoakRunner {
       maxTtsQueue: this.samples.reduce((m, s) => Math.max(m, s.ttsQueue), 0),
       maxSongQueue: this.samples.reduce((m, s) => Math.max(m, s.songQueue), 0),
       maxActiveAnimations: this.samples.reduce((m, s) => Math.max(m, s.activeAnimations), 0),
-      samples: this.samples.slice(-240),
+      samples: [...this.samples],
       verdict,
       conclusions
     };
@@ -361,6 +376,7 @@ class SoakRunner {
       `- 開始：${new Date(report.startedAt).toLocaleString('zh-TW')}`,
       `- 結束：${new Date(report.endedAt).toLocaleString('zh-TW')}`,
       `- 實際長度：${hh(report.actualMs)}（預定 ${hh(report.plannedMs)}${report.completed ? '，已跑滿' : '，未跑滿'}）`,
+      `- 時長覆蓋率：${report.coveragePercent}%`,
       `- 隔離：${report.isolated ? '是（只注入模擬事件，不連 TikTok、不呼叫付費 API）' : '否'}`,
       '',
       '## 數據',

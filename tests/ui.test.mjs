@@ -67,7 +67,7 @@ before(async () => {
   proc = child;
   origin = `http://127.0.0.1:${info.port}`;
   token = new URL(info.url).searchParams.get('t');
-  browser = await chromium.launch();
+  browser = await chromium.launch({ executablePath: process.env.TLA_CHROMIUM_EXECUTABLE });
 });
 
 after(async () => {

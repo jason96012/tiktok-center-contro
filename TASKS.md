@@ -167,3 +167,7 @@
 - [x] 完整回歸測試（`npm test` 57、`test:e2e` 6、`test:storage` 7×3 次）
 - [x] 更新 `TEST_MATRIX.md`、`TASKS.md`、`PROGRESS.md`、`KNOWN_ISSUES.md`、`HANDOVER.md`
 - [x] 新增 `docs/09-影音合規與本機音樂.md`
+
+## 1.0.2 更新
+
+本版本的修改、回歸結果與待驗收項目見 [版本驗證與交接](docs/10-版本驗證與交接.md)。本頁其餘內容為上一版交接紀錄。

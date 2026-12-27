@@ -87,5 +87,6 @@ test(`soak: 連續 ${Math.round(DURATION_MS / 1000)} 秒高負載運作仍保持
   assert.equal(failures, 0, '高負載期間不應出現 API 失敗');
   assert.ok(growth < 220, `記憶體成長過多（${growth}MB）`);
   const diagnostics = await api('/api/diagnostics');
-  assert.equal(diagnostics.body.report.summary.fail, 0, '長時間運作後不應出現失敗項目');
+  assert.deepEqual(diagnostics.body.report.checks.filter((check) => check.id !== 'network' && check.status === 'fail'), [], '本機診斷不得出現失敗項目');
+  assert.ok(diagnostics.body.report.checks.some((check) => check.id === 'network'), '外部網路診斷應獨立列出');
 });
