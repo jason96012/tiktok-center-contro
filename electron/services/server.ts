@@ -7,6 +7,7 @@ import crypto from 'node:crypto';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { logger } from './logger.js';
 import { songPermissions } from './song-permissions.js';
+import { updater } from './updater.js';
 import { DEFAULT_SONG_PERMISSION_SETTINGS, type SongAction, type ViewerIdentity } from '../../shared/song-permissions.js';
 import { settings } from './settings.js';
 import { vault, type SecretName } from './vault.js';
@@ -542,6 +543,9 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
         case '/api/song-permissions':
           json(200, { ok: true, settings: songPermissions.getSettings(), auditLog: songPermissions.getAuditLog(100) });
           return;
+        case '/api/updater':
+          json(200, { ok: true, state: updater.getState() });
+          return;
         case '/api/bootstrap':
           json(200, {
             ok: true,
@@ -660,6 +664,22 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
           }
           const decision = songPermissions.checkPermission(payload.identity, payload.action, { recordAudit: true });
           json(200, { ok: true, decision, auditLog: songPermissions.getAuditLog(100) });
+          return;
+        }
+        case '/api/updater/check': {
+          const state = await updater.checkForUpdates();
+          broadcast('ui', 'updater', state);
+          json(200, { ok: true, state });
+          return;
+        }
+        case '/api/updater/configure': {
+          const state = updater.configure(body as { channel?: 'stable' | 'beta'; autoCheck?: boolean; autoDownload?: boolean });
+          broadcast('ui', 'updater', state);
+          json(200, { ok: true, state });
+          return;
+        }
+        case '/api/updater/restart-check': {
+          json(200, { ok: true, ...updater.canRestartToInstall(), state: updater.getState() });
           return;
         }
         case '/api/assistant/start': {

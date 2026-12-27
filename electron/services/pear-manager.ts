@@ -1,8 +1,17 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { dataRoot } from './paths.js';
 import { PearPlayerAdapter } from './pear-player.js';
 import { logger } from './logger.js';
+
+export const PEAR_PINNED_VERSION = '3.12.1';
+export const PEAR_DOWNLOAD_URL =
+  'https://github.com/pear-devs/pear-desktop/releases/download/v3.12.1/youtube-music-3.12.1-x64.nsis.7z';
+
+export function pearCacheDir(): string {
+  return path.join(dataRoot(), 'pear-desktop');
+}
 
 /**
  * Pear Desktop（MIT）程序生命週期管理器
@@ -39,8 +48,11 @@ export class PearProcessManager {
   }
 
   resolveExecutable(): string | null {
+    const cacheDir = pearCacheDir();
     const candidates = [
       process.env.TLA_PEAR_EXE,
+      path.join(cacheDir, 'YouTube Music.exe'),
+      path.join(cacheDir, 'Pear Desktop.exe'),
       path.join(process.resourcesPath ?? '', 'pear-desktop', 'YouTube Music.exe'),
       path.join(process.resourcesPath ?? '', 'pear-desktop', 'Pear Desktop.exe'),
       path.join(process.cwd(), 'resources', 'pear-desktop', 'YouTube Music.exe'),

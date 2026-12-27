@@ -34,16 +34,6 @@ jobs:
       - name: 建置程式
         run: npm run build
 
-      - name: 下載並解壓縮 Pear Desktop 可攜式播放器（MIT 授權）
-        shell: pwsh
-        run: |
-          $dir = "resources/pear-desktop"
-          New-Item -ItemType Directory -Force -Path $dir | Out-Null
-          $archive = "$env:TEMP/youtube-music-3.12.1-x64.nsis.7z"
-          Invoke-WebRequest -Uri "https://github.com/pear-devs/pear-desktop/releases/download/v3.12.1/youtube-music-3.12.1-x64.nsis.7z" -OutFile $archive
-          7z x $archive "-o$dir" -y | Out-Null
-          Invoke-WebRequest -Uri "https://raw.githubusercontent.com/pear-devs/pear-desktop/master/license" -OutFile "$dir/LICENSE"
-
       - name: 打包 Windows NSIS 安裝程式（含 latest.yml 與 blockmap）
         run: npx --no-install electron-builder --win nsis --x64 --publish never
 
