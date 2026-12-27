@@ -532,7 +532,7 @@ async function playVoiceBuffer(payload: VoicePayload): Promise<void> {
   voiceGain.gain.setValueAtTime(mix.voice * voicePlaybackVolume / 10_000, context.currentTime);
   source.connect(voiceGain);
   source.onended = () => {
-    currentVoiceSource = null;
+    if (currentVoiceSource === source) currentVoiceSource = null;
     send('voice.ended', { id: payload.id });
   };
   currentVoiceSource = source;

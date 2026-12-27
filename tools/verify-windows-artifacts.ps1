@@ -33,7 +33,9 @@ try {
     }
     $lines = foreach ($artifact in (@($zip, $installer) + @(Get-ChildItem $release -File | Where-Object { $_.Name -eq "latest.yml" -or $_.Extension -eq ".blockmap" } | ForEach-Object FullName))) {
         $hash = (Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash.ToLowerInvariant()
-        "$hash  $([IO.Path]::GetFileName($artifact))"
+        $file = Get-Item -LiteralPath $artifact
+        Write-Host ("ARTIFACT {0} {1} {2}" -f $file.Name, $file.Length, $hash)
+        "$hash  $($file.Name)"
     }
     $lines | Set-Content -LiteralPath (Join-Path $release "SHA256SUMS.txt") -Encoding ascii
 }

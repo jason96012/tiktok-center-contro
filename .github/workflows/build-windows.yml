@@ -57,3 +57,21 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 30
+
+      - name: 上傳獨立 EXE
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-exe
+          path: release/*Setup*.exe
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+
+      - name: 上傳獨立 ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-zip
+          path: release/*win-unpacked.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30

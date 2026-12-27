@@ -1,3 +1,4 @@
+import { audioRouter } from './services/audio.js';
 import { pearManager } from './services/pear-manager.js';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -40,6 +41,7 @@ export async function boot(options: BootOptions): Promise<BootResult> {
 
   vault.init(options.safeStorage);
   settings.load();
+  audioRouter.apply(settings.get().audio);
   assets.load();
   songQueue.load();
 
