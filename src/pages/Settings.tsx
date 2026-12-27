@@ -216,7 +216,7 @@ export default function SettingsPage(): JSX.Element {
               <Button onClick={() => void patchSettings({ wizardCompleted: false })}>重新執行首次設定精靈</Button>
             </div>
             <div className="rounded-xl border border-white/[0.07] bg-white/[0.03] p-3 text-[12px] leading-relaxed text-slate-400">
-              更新流程：下載 → 驗證檔案完整性與來源 → 安裝 → 啟動檢查。若新版本無法正常啟動，程式會自動回到上一個版本，直播不受影響。
+              取得新版時，請從原交付管道下載，核對 SHA-256 後依新版說明安裝。
             </div>
           </div>
         </Card>

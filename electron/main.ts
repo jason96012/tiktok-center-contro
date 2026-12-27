@@ -1,4 +1,5 @@
 import { app, BrowserWindow, Tray, Menu, nativeImage, dialog, shell, safeStorage, ipcMain, screen } from 'electron';
+import type { IpcMainInvokeEvent } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs';
 import { boot, shutdown, resolveWebRoot } from './bootstrap.js';
@@ -92,7 +93,7 @@ function createMainWindow(): void {
     return { action: 'deny' };
   });
   mainWindow.webContents.on('will-navigate', (event, url) => {
-    if (!url.startsWith(`http://127.0.0.1:${server?.port ?? 0}`)) {
+    if (!isConsoleUrl(url)) {
       event.preventDefault();
       if (/^https?:\/\//.test(url)) void shell.openExternal(url);
     }
@@ -254,29 +255,59 @@ if (!app.requestSingleInstanceLock()) {
 
 /* --------------------------- IPC（白名單） --------------------------- */
 
-ipcMain.handle('app:open-external', async (_event, url: string) => {
+function isConsoleUrl(value: string): boolean {
+  if (!appUrl) return false;
+  try {
+    const url = new URL(value);
+    return url.origin === new URL(appUrl).origin && (url.pathname === '/' || url.pathname === '/index.html');
+  } catch {
+    return false;
+  }
+}
+
+function handleConsoleRequest<Args extends unknown[], Result>(
+  channel: string,
+  handler: (event: IpcMainInvokeEvent, ...args: Args) => Result
+): void {
+  ipcMain.handle(channel, (event, ...args: Args) => {
+    if (event.sender !== mainWindow?.webContents ||
+        event.senderFrame !== event.sender.mainFrame ||
+        !isConsoleUrl(event.senderFrame?.url ?? '')) {
+      throw new Error('此頁面無法執行桌面操作');
+    }
+    return handler(event, ...args);
+  });
+}
+
+
+handleConsoleRequest('app:open-external', async (_event, url: string) => {
   if (/^https?:\/\//.test(url)) await shell.openExternal(url);
 });
 
-ipcMain.handle('app:show-item', async (_event, target: string) => {
-  const resolved = path.resolve(target);
-  const allowed = [dataRoot(), logsDir(), backupsDir()].some((root) => resolved.startsWith(path.resolve(root)));
-  if (allowed && fs.existsSync(resolved)) shell.showItemInFolder(resolved);
+handleConsoleRequest('app:show-item', async (_event, target: string) => {
+  if (typeof target !== 'string') return;
+  const resolved = fs.existsSync(target) ? fs.realpathSync.native(target) : null;
+  const root = fs.existsSync(dataRoot()) ? fs.realpathSync.native(dataRoot()) : null;
+  if (!resolved || !root) return;
+  const relative = path.relative(root, resolved);
+  if (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`)) {
+    shell.showItemInFolder(resolved);
+  }
 });
 
-ipcMain.handle('app:quit', () => {
+handleConsoleRequest('app:quit', () => {
   quitting = true;
   shutdown();
   app.quit();
 });
 
-ipcMain.handle('app:restart', () => {
+handleConsoleRequest('app:restart', () => {
   quitting = true;
   app.relaunch();
   app.exit(0);
 });
 
-ipcMain.handle('app:info', () => ({
+handleConsoleRequest('app:info', () => ({
   version: app.getVersion(),
   dataDir: dataRoot(),
   logDir: logsDir(),
@@ -286,13 +317,13 @@ ipcMain.handle('app:info', () => ({
   chrome: process.versions.chrome
 }));
 
-ipcMain.handle('app:set-auto-launch', (_event, enabled: boolean) => {
+handleConsoleRequest('app:set-auto-launch', (_event, enabled: boolean) => {
   app.setLoginItemSettings({ openAtLogin: Boolean(enabled), args: ['--hidden'] });
   settings.patch({ autoLaunch: Boolean(enabled) });
   return { ok: true };
 });
 
-ipcMain.handle('app:choose-file', async (_event, kind: string) => {
+handleConsoleRequest('app:choose-file', async (_event, kind: string) => {
   if (kind !== 'import-backup') return { ok: false };
   const result = await dialog.showOpenDialog({
     title: '選擇要還原的備份檔',
@@ -304,7 +335,7 @@ ipcMain.handle('app:choose-file', async (_event, kind: string) => {
   return { ok: true, file: result.filePaths[0] };
 });
 
-ipcMain.handle('app:save-text', async (_event, payload: { defaultName: string; content: string }) => {
+handleConsoleRequest('app:save-text', async (_event, payload: { defaultName: string; content: string }) => {
   const target = await dialog.showSaveDialog({
     title: '儲存檔案',
     defaultPath: path.join(app.getPath('desktop'), payload.defaultName),
@@ -315,11 +346,8 @@ ipcMain.handle('app:save-text', async (_event, payload: { defaultName: string; c
   return { ok: true, file: target.filePath };
 });
 
-ipcMain.handle('app:check-updates', async () => {
-  // 更新流程：下載 → 驗證來源與簽章 → 安裝；失敗自動回到目前版本
-  return {
-    ok: true,
-    message: '目前已是最新版本',
-    detail: `版本 ${app.getVersion()}。若之後有新版本，程式會自動下載並在下次啟動時安裝；安裝失敗會自動回到目前版本。`
-  };
-});
+handleConsoleRequest('app:check-updates', () => ({
+  ok: false,
+  message: '此版本尚未設定更新服務',
+  detail: `目前版本為 ${app.getVersion()}。請從原交付管道取得新版與 SHA-256 校驗值。`
+}));
