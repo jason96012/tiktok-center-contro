@@ -19,3 +19,4 @@ export * from '../shared/errors.js';
 export { createDefaultSettings, SETTINGS_SCHEMA_VERSION } from '../shared/defaults.js';
 export { TikTokConnectorAdapter } from './adapters/tiktok-connector.js';
 export { runtime } from './services/runtime.js';
+export { SongPermissionEngine } from './services/song-permissions.js';

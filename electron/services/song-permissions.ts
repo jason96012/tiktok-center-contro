@@ -74,6 +74,7 @@ export class SongPermissionEngine {
   private giftCooldowns = new Map<string, number>();
   private commandCooldowns = new Map<string, number>();
   private voteSkipUsers = new Set<string>();
+  private voteSongId: string | null = null;
   private auditLog: PermissionAuditEntry[] = [];
   private loaded = false;
 
@@ -268,9 +269,13 @@ export class SongPermissionEngine {
     return created;
   }
 
-  /** 投票跳歌：同一觀眾只能投一次，切歌後呼叫 resetVotes() */
-  castVoteSkip(uniqueId: string): { ok: boolean; votes: number; threshold: number; reached: boolean; reason: string } {
+  /** 投票跳歌：綁定當前歌曲 ID，同一觀眾只能投一次，切歌自動重置 */
+  castVoteSkip(uniqueId: string, songId?: string): { ok: boolean; votes: number; threshold: number; reached: boolean; reason: string } {
     this.load();
+    if (songId !== undefined && songId !== this.voteSongId) {
+      this.voteSkipUsers.clear();
+      this.voteSongId = songId;
+    }
     const id = normalizeId(uniqueId);
     const threshold = Math.max(1, this.cfg.queuePolicy.voteSkipThreshold);
     if (this.voteSkipUsers.has(id)) {
@@ -295,6 +300,7 @@ export class SongPermissionEngine {
 
   resetVotes(): void {
     this.voteSkipUsers.clear();
+    this.voteSongId = null;
   }
 
   getVoteCount(): number {

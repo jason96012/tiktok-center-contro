@@ -819,3 +819,100 @@ test('pear: 僅允許本機 loopback 位址並驗證 11 碼 videoId', async () =
   void PearPlayerAdapter;
   assert.ok(true, 'PearPlayerAdapter 編譯檢查通過');
 });
+
+test('permissions: 身分矩陣、UNKNOWN 不推定、黑名單優先、主播最高權限', () => {
+  const engine = new kit.SongPermissionEngine();
+  engine.resetRuntimeState();
+  engine.updateSettings({
+    enabled: true,
+    blacklist: ['bad_user'],
+    whitelist: ['good_user'],
+    actionRoles: {
+      ...engine.getSettings().actionRoles,
+      request: ['FOLLOWER', 'VIP'],
+      skip: ['MODERATOR', 'HOST']
+    }
+  });
+
+  // UNKNOWN 不得推定為粉絲或管理員
+  const unk = engine.checkPermission({ uniqueId: 'u_unk', nickname: '神秘客' }, 'request', { recordAudit: false });
+  assert.equal(unk.allowed, false);
+  assert.equal(unk.code, 'UNKNOWN_IDENTITY');
+
+  // 黑名單優先於白名單/VIP
+  const blocked = engine.checkPermission({ uniqueId: 'bad_user', nickname: '黑名單', isVip: true, isModerator: true }, 'request', { recordAudit: false });
+  assert.equal(blocked.allowed, false);
+  assert.equal(blocked.code, 'BLACKLISTED');
+
+  // 主播本機操作不受觀眾黑名單誤傷
+  const host = engine.checkPermission({ uniqueId: 'bad_user', nickname: '主播', isHost: true }, 'volume', { recordAudit: false });
+  assert.equal(host.allowed, true);
+  assert.equal(host.code, 'HOST');
+
+  // 白名單與 VIP 允許
+  assert.equal(engine.checkPermission({ uniqueId: 'good_user', nickname: '白名單' }, 'request', { recordAudit: false }).allowed, true);
+  assert.equal(engine.checkPermission({ uniqueId: 'vip1', nickname: 'VIP', isVip: true }, 'request', { recordAudit: false }).allowed, true);
+  assert.equal(engine.checkPermission({ uniqueId: 'vip1', nickname: 'VIP', isVip: true }, 'skip', { recordAudit: false }).allowed, false);
+  assert.equal(engine.checkPermission({ uniqueId: 'mod1', nickname: 'MOD', isModerator: true }, 'skip', { recordAudit: false }).allowed, true);
+});
+
+test('permissions: 送禮解鎖預設關閉、去重、連擊結束條件、次數上限與投票綁定歌曲 ID', () => {
+  const engine = new kit.SongPermissionEngine();
+  engine.resetRuntimeState();
+  // 預設關閉
+  assert.equal(engine.getSettings().giftUnlockEnabled, false);
+  assert.equal(engine.recordGiftEvent({ eventId: 'e1', uniqueId: 'g1', giftName: 'Rose', singleDiamonds: 10, count: 1, comboEnd: true }).length, 0);
+
+  engine.updateSettings({
+    giftUnlockEnabled: true,
+    giftUnlockRules: [{
+      id: 'r1',
+      name: '玫瑰解鎖',
+      enabled: true,
+      giftName: 'Rose',
+      minSingleDiamonds: 10,
+      minTotalDiamonds: 20,
+      minCount: 2,
+      requireComboEnd: true,
+      effect: 'unlock_skip',
+      durationSec: 60,
+      maxUses: 1,
+      cooldownSec: 5
+    }],
+    actionRoles: { ...engine.getSettings().actionRoles, skip: ['HOST'] }
+  });
+
+  // 連擊未結束不得發放
+  assert.equal(engine.recordGiftEvent({ eventId: 'e2', uniqueId: 'g1', giftName: 'Rose', singleDiamonds: 10, count: 2, comboEnd: false }).length, 0);
+  // 連擊結束且達標應發放一次
+  assert.equal(engine.recordGiftEvent({ eventId: 'e3', uniqueId: 'g1', giftName: 'Rose', singleDiamonds: 10, count: 2, comboEnd: true }).length, 1);
+  // 同 eventId 重複事件不得再發放
+  assert.equal(engine.recordGiftEvent({ eventId: 'e3', uniqueId: 'g1', giftName: 'Rose', singleDiamonds: 10, count: 2, comboEnd: true }).length, 0);
+
+  // 消耗一次後不可再用
+  assert.equal(engine.checkPermission({ uniqueId: 'g1', nickname: 'G1', isFollower: true }, 'skip', { consumeGrant: true, recordAudit: false }).allowed, true);
+  assert.equal(engine.checkPermission({ uniqueId: 'g1', nickname: 'G1', isFollower: true }, 'skip', { consumeGrant: true, recordAudit: false }).allowed, false);
+
+  // 投票跳歌綁定歌曲 ID，切歌自動重置
+  assert.equal(engine.castVoteSkip('v1', 'songA').votes, 1);
+  assert.equal(engine.castVoteSkip('v1', 'songA').ok, false);
+  assert.equal(engine.castVoteSkip('v2', 'songB').votes, 1);
+});
+
+test('permissions: 中英文指令解析與 1000 筆混合事件壓力測試', () => {
+  const engine = new kit.SongPermissionEngine();
+  engine.resetRuntimeState();
+  assert.equal(engine.parseConfiguredCommand('!sr 晴天')?.action, 'request');
+  assert.equal(engine.parseConfiguredCommand('!點歌 稻香')?.action, 'request');
+  assert.equal(engine.parseConfiguredCommand('!skip')?.action, 'skip');
+  assert.equal(engine.parseConfiguredCommand('!投票跳歌')?.action, 'vote_skip');
+
+  for (let i = 0; i < 1000; i += 1) {
+    const id = `stress_${i % 20}`;
+    if (i % 4 === 0) engine.checkPermission({ uniqueId: id, nickname: id, isVip: i % 8 === 0 }, 'request', { recordAudit: false });
+    else if (i % 4 === 1) engine.castVoteSkip(id, `song_${Math.floor(i / 50)}`);
+    else if (i % 4 === 2) engine.recordGiftEvent({ eventId: `evt_${i}`, uniqueId: id, giftName: 'Rose', singleDiamonds: 1, count: 1, comboEnd: true });
+    else engine.parseConfiguredCommand('!歌單');
+  }
+  assert.ok(true, '1000 筆混合事件壓力測試通過');
+});
