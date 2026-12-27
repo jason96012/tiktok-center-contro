@@ -30,7 +30,7 @@ interface NavItem {
 const NAV: NavItem[] = [
   { key: 'home', label: '首頁控制台', icon: '◎', description: '開播、狀態總覽', group: '主要' },
   { key: 'events', label: '即時直播事件', icon: '≡', description: '進場、留言、送禮即時動態', group: '主要' },
-  { key: 'player', label: 'YouTube 播放器', icon: '▶', description: '播放、暫停、音量', group: '功能' },
+  { key: 'player', label: '音樂播放器', icon: '▶', description: '播放、暫停、音量', group: '功能' },
   { key: 'queue', label: '點歌佇列', icon: '☰', description: '審核、排序、優先點歌', group: '功能' },
   { key: 'songPermissions', label: '點歌權限與規則', icon: '🛡', description: '身分矩陣、指令、送禮解鎖', group: '功能' },
   { key: 'voice', label: '語音朗讀', icon: '⚑', description: 'Google 小姐語音與句型', group: '功能' },

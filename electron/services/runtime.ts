@@ -870,11 +870,22 @@ export class Runtime extends EventEmitter {
       states.tiktok = { state8: 'disconnected', statusLabel: '連線中斷', evidence: '直播助手未執行' };
     }
 
-    // YouTube / 點歌
+    // 音樂播放器（Pear Desktop 優先）
+    const pear = pearManager.status();
     if (!s.youtube.enabled) {
       states.youtube = { state8: 'not_configured', statusLabel: '尚未設定', evidence: '點歌功能已關閉' };
+    } else if (pear.connected) {
+      states.youtube = { state8: 'running', statusLabel: '正常運作', evidence: 'Pear Desktop 本機 API 已連線（127.0.0.1:26538）' };
+    } else if (pear.running) {
+      states.youtube = { state8: 'unverified', statusLabel: '啟動／連線中', evidence: pear.lastError ? `Pear Desktop 連線中：${pear.lastError}` : 'Pear Desktop 已啟動，正在等待本機 API 就緒' };
     } else if (!this.audioHostConnected) {
-      states.youtube = { state8: 'disconnected', statusLabel: '連線中斷', evidence: '音樂播放器（音訊主機）沒有連上，無法播放' };
+      states.youtube = {
+        state8: 'disconnected',
+        statusLabel: pear.available ? '連線中斷' : '尚未下載',
+        evidence: pear.available
+          ? (pear.lastError || '音樂播放器（Pear Desktop／音訊主機）未連線')
+          : '尚未下載 Pear Desktop，且音訊主機沒有連上'
+      };
     } else if (this.nowPlaying.status === 'playing') {
       states.youtube = { state8: 'running', statusLabel: '正常運作', evidence: `播放器回報正在播放：${this.nowPlaying.item?.title ?? ''}` };
     } else if (this.lastYoutubeError && this.lastYoutubeErrorAt > this.lastMusicStartedAt) {
@@ -885,7 +896,7 @@ export class Runtime extends EventEmitter {
       states.youtube = {
         state8: 'unverified',
         statusLabel: '尚未驗證',
-        evidence: youtube.hasApiKey() ? '尚未播放過任何歌曲' : '未設定金鑰（只能用貼網址點歌），且尚未播放過'
+        evidence: youtube.hasApiKey() ? '尚未播放過任何歌曲' : '未設定金鑰（可使用貼網址點歌或 Pear Desktop），尚未播放過'
       };
     }
 
@@ -946,15 +957,17 @@ export class Runtime extends EventEmitter {
         liveStartedAt: this.adapterStatus.liveStartedAt
       },
       youtube: {
-        state: s.youtube.enabled ? (this.nowPlaying.status === 'playing' ? 'connected' : 'idle') : 'disconnected',
-        health: s.youtube.enabled ? (youtube.hasApiKey() ? 'ok' : 'warn') : 'off',
+        state: s.youtube.enabled ? (pearManager.status().connected || this.nowPlaying.status === 'playing' ? 'connected' : 'idle') : 'disconnected',
+        health: s.youtube.enabled ? (pearManager.status().connected || youtube.hasApiKey() ? 'ok' : 'warn') : 'off',
         detail: !s.youtube.enabled
           ? '已關閉'
-          : !youtube.hasApiKey()
-            ? '免金鑰點歌：貼網址或影片 ID'
-            : this.nowPlaying.item
-              ? `播放中：${this.nowPlaying.item.title}`
-              : '待機中',
+          : pearManager.status().connected
+            ? (this.nowPlaying.item ? `Pear 播放中：${this.nowPlaying.item.title}` : 'Pear Desktop 已連線')
+            : !youtube.hasApiKey()
+              ? '免金鑰點歌：貼網址或影片 ID'
+              : this.nowPlaying.item
+                ? `播放中：${this.nowPlaying.item.title}`
+                : '待機中',
         quotaUsed: quota.used,
         quotaLimit: quota.limit,
         quotaResetAt: quota.resetAt
