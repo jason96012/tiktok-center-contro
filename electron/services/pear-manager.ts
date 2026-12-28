@@ -1,3 +1,4 @@
+import { downloadVerifiedArchive } from './pear-download.js';
 import { spawn, type ChildProcess } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -182,11 +183,6 @@ export class PearProcessManager {
     this.downloadAbort = controller;
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(600_000)]);
     let staging: string | undefined;
-    let idleTimer: ReturnType<typeof setTimeout> | undefined;
-    const resetIdleTimer = () => {
-      clearTimeout(idleTimer);
-      idleTimer = setTimeout(() => controller.abort(new Error('Pear 下載連續 30 秒沒有收到資料，請檢查網路後重試')), 30_000);
-    };
     this.downloadState = { phase: 'checking', percent: 0, bytesReceived: 0, totalBytes: PEAR_ARCHIVE_BYTES, version: PEAR_PINNED_VERSION };
     try {
       try {
@@ -209,37 +205,17 @@ export class PearProcessManager {
       const archive = path.join(staging, 'player.7z');
       this.downloadState = { phase: 'downloading', percent: 0, bytesReceived: 0, totalBytes: PEAR_ARCHIVE_BYTES, version: PEAR_PINNED_VERSION };
       logger.info('pear', `開始下載 Pear Desktop ${PEAR_PINNED_VERSION}（${PEAR_ARCHIVE_BYTES} bytes）`);
-      resetIdleTimer();
-      const startedAt = Date.now();
-      const res = await this.downloadFetch(PEAR_DOWNLOAD_URL, { signal });
-      if (!res.ok || !res.body) throw new Error(`下載失敗（HTTP ${res.status}）`);
-      const hash = crypto.createHash('sha256');
-      let size = 0;
-      const output = await fsp.open(archive, 'wx');
-      try {
-        const reader = res.body.getReader();
-        while (true) {
-          const { done, value: data } = await reader.read();
-          if (done) break;
-          resetIdleTimer();
-          size += data.length;
-          if (size > PEAR_ARCHIVE_BYTES) throw new Error('Pear 安裝檔大小超出預期');
-          hash.update(data);
-          await output.writeFile(data);
-          this.downloadState.bytesReceived = size;
-          const speed = Math.round(size * 1000 / Math.max(1000, Date.now() - startedAt));
-          this.downloadState.bytesPerSecond = speed;
-          this.downloadState.etaSeconds = speed > 0 ? Math.ceil((PEAR_ARCHIVE_BYTES - size) / speed) : undefined;
-          this.downloadState.percent = Math.min(99, Math.floor(size * 100 / PEAR_ARCHIVE_BYTES));
+      await downloadVerifiedArchive({
+        fetch: this.downloadFetch, url: PEAR_DOWNLOAD_URL, file: archive,
+        bytes: PEAR_ARCHIVE_BYTES, sha256: PEAR_ARCHIVE_SHA256, signal,
+        progress: (progress) => { Object.assign(this.downloadState, progress); },
+        verifying: () => { this.downloadState.phase = 'verifying'; this.downloadState.error = undefined; },
+        retry: (attempt, reason) => {
+          this.downloadState = { ...this.downloadState, phase: 'downloading', percent: 0, bytesReceived: 0,
+            bytesPerSecond: 0, etaSeconds: undefined, error: `下載中斷，正在準備第 ${attempt} 次下載：${reason}` };
+          logger.warn('pear', this.downloadState.error ?? reason);
         }
-      } finally {
-        await output.close();
-      }
-      clearTimeout(idleTimer);
-      this.downloadState.phase = 'verifying';
-      if (size !== PEAR_ARCHIVE_BYTES || hash.digest('hex') !== PEAR_ARCHIVE_SHA256) {
-        throw new Error('Pear 安裝檔大小或 SHA256 驗證失敗');
-      }
+      });
       signal.throwIfAborted();
       this.downloadState.phase = 'extracting';
       const destination = path.join(staging, 'app');
@@ -263,7 +239,6 @@ export class PearProcessManager {
       logger.warn('pear', `自動安裝 Pear Desktop 失敗：${msg}`);
       return { ok: false, error: msg };
     } finally {
-      clearTimeout(idleTimer);
       this.downloadAbort = null;
       if (staging) await fsp.rm(staging, { recursive: true, force: true }).catch(() => {});
     }

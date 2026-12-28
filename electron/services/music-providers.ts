@@ -43,11 +43,15 @@ const local: MusicProvider = {
   }
 };
 
-export async function searchMusic(value: unknown, source: 'auto' | 'local' = 'auto'): Promise<MusicSearchResult> {
+export async function searchMusic(value: unknown, source: 'auto' | 'local' | 'request' = 'auto'): Promise<MusicSearchResult> {
   const query = sanitizeText(value, 200);
   if (!normalizeMusicQuery(query)) return { ok: false, songs: [], error: '請輸入歌名或歌手' };
   const localResult = await local.search(query);
   if (source === 'local') return localResult;
+  if (source === 'request') {
+    const exact = localResult.songs.find((song) => normalizeMusicQuery(song.title) === normalizeMusicQuery(query));
+    if (exact) return { ok: true, songs: [exact] };
+  }
   const result = await remote.search(query);
   return localResult.songs.length ? { ok: true, songs: [...result.songs, ...localResult.songs] } : result;
 }

@@ -553,8 +553,8 @@ export class Runtime extends EventEmitter {
     let replied = false;
     const handled = await handleCommentCommand({ ...event, comment: commandComment }, {
       searchSongs: async (query) => {
-        const result = await searchMusic(query);
-        if (!result.ok) this.notify('點歌提示', result.error ?? 'Pear 搜尋暫時無法使用');
+        const result = await searchMusic(query, 'request');
+        if (!result.ok && generation === this.voiceGeneration) this.notify('點歌提示', result.error ?? 'Pear 搜尋暫時無法使用');
         return eligibleRemoteCandidates(result.songs, Math.min(s.youtube.maxDurationSec || Infinity, policy.maxDurationSec || Infinity));
       },
       lookupVideo: (videoId) => youtube.lookupVideo(videoId),

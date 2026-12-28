@@ -23,3 +23,5 @@ export { SongPermissionEngine } from './services/song-permissions.js';
 
 export { PearPlayerAdapter } from './services/pear-player.js';
 export { UpdateManager } from './services/updater.js';
+
+export { downloadVerifiedArchive } from './services/pear-download.js';

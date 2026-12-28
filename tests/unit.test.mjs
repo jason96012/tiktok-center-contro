@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -848,6 +849,44 @@ test('pear: 僅允許本機 loopback 位址並驗證 11 碼 videoId', async () =
   assert.throws(() => new kit.PearPlayerAdapter({ baseUrl: 'https://example.com' }), /loopback/);
   const adapter = new kit.PearPlayerAdapter({ baseUrl: 'http://127.0.0.1:26538' });
   assert.equal(await adapter.enqueueVideo('invalid'), false);
+});
+
+test('Pear downloads retry a broken stream and preserve integrity and cancellation', async () => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'pear-retry-'));
+  const file = path.join(folder, 'player.7z');
+  const data = Buffer.from('fixture archive payload');
+  let calls = 0;
+  const retries = [];
+  const base = {
+    url: 'https://example.invalid/test.7z', file, bytes: data.length,
+    sha256: createHash('sha256').update(data).digest('hex'),
+    signal: new AbortController().signal, progress() {}, verifying() {},
+    retry(attempt) { retries.push(attempt); }, retryDelayMs: 1
+  };
+  try {
+    await kit.downloadVerifiedArchive({
+      ...base,
+      fetch: async () => {
+        if (++calls !== 1) return new Response(data);
+        let sent = false;
+        return new Response(new ReadableStream({ pull(controller) {
+          if (sent) controller.error(new Error('net::ERR_HTTP2_PROTOCOL_ERROR'));
+          else { controller.enqueue(data.subarray(0, 3)); sent = true; }
+        } }));
+      }
+    });
+    assert.deepEqual(retries, [2]);
+    assert.deepEqual(fs.readFileSync(file), data);
+    await assert.rejects(kit.downloadVerifiedArchive({ ...base, sha256: '0'.repeat(64),
+      fetch: async () => new Response(data) }), /SHA256/);
+    const abort = new AbortController();
+    await assert.rejects(kit.downloadVerifiedArchive({ ...base, signal: abort.signal,
+      fetch: async () => { abort.abort(new Error('cancelled')); throw new Error('network'); }
+    }), /cancelled/);
+    assert.deepEqual(retries, [2]);
+  } finally {
+    fs.rmSync(folder, { recursive: true, force: true });
+  }
 });
 
 test('permissions: 身分矩陣、UNKNOWN 不推定、黑名單優先、主播最高權限', () => {
