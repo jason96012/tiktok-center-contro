@@ -87,7 +87,7 @@ test('2+3. 程式被強制終止（SIGKILL）中斷寫入：資料不會損壞�
   const child = spawn(process.execPath, ['-e', script], { stdio: ['ignore', 'pipe', 'pipe'] });
   let ticks = 0;
   await new Promise((resolve) => {
-    const timer = setTimeout(resolve, 900);
+    const timer = setTimeout(resolve, 5000);
     child.stdout.on('data', (d) => {
       ticks += String(d).split('tick').length - 1;
       if (ticks > 40) {

@@ -94,12 +94,27 @@ export class AnimationEngine extends EventEmitter {
       .filter((rule) => rule.enabled && rule.trigger === trigger)
       .filter((rule) => {
         if (rule.matchViewer && rule.matchViewer !== event.viewer?.uniqueId) return false;
+        if (rule.followerOnly === 'follower' && event.viewer?.isFollower !== true) return false;
+        if (rule.followerOnly === 'non_follower' && event.viewer?.isFollower !== false) return false;
         if (rule.matchGift) {
           const giftId = event.gift?.giftId ?? '';
           const giftName = event.gift?.name ?? '';
           if (rule.matchGift !== giftId && !giftName.includes(rule.matchGift)) return false;
         }
-        if (trigger === 'gift' && (event.gift?.comboCount ?? 0) < rule.minGiftCount) return false;
+        if (trigger === 'gift') {
+          const comboCount = event.gift?.comboCount ?? 0;
+          if (comboCount < rule.minGiftCount) return false;
+          if (rule.comboMode === 'repeat_end' && event.gift?.repeatEnd !== true) return false;
+          if (rule.comboMode === 'combo_only' && event.gift?.repeatEnd !== false) return false;
+          if ((rule.minGiftDiamonds ?? 0) > 0) {
+            if (typeof event.gift?.diamondCount !== 'number') return false;
+            if (event.gift.diamondCount < rule.minGiftDiamonds!) return false;
+          }
+          if ((rule.minTotalDiamonds ?? 0) > 0) {
+            if (typeof event.gift?.diamondCount !== 'number') return false;
+            if (event.gift.diamondCount * Math.max(1, comboCount) < rule.minTotalDiamonds!) return false;
+          }
+        }
         return true;
       })
       .sort((a, b) => b.priority - a.priority);
@@ -137,16 +152,20 @@ export class AnimationEngine extends EventEmitter {
 
   private enqueue(rule: AnimationRule, event: LiveEvent): void {
     const builtin = builtinForTrigger(rule.trigger);
-    const text =
-      event.type === 'gift'
-        ? `${event.viewer?.nickname ?? '觀眾'} 送出 ${event.gift?.name ?? '禮物'} ×${event.gift?.comboCount ?? 1}`
+    const nickname = event.viewer?.nickname ?? '觀眾';
+    const text = rule.customText?.trim()
+      ? rule.customText.replaceAll('{nickname}', nickname)
+      : event.type === 'gift'
+        ? `${nickname} 送出 ${event.gift?.name ?? '禮物'} ×${event.gift?.comboCount ?? 1}`
         : event.type === 'member'
-          ? `${event.viewer?.nickname ?? '觀眾'} 進入了直播間`
+          ? event.viewer?.isVip
+            ? `👑 VIP ${nickname} 駕到直播間`
+            : `${nickname} 進入了直播間`
           : event.type === 'follow'
-            ? `${event.viewer?.nickname ?? '觀眾'} 追蹤了主播`
+            ? `${nickname} 追蹤了主播`
             : event.type === 'share'
-              ? `${event.viewer?.nickname ?? '觀眾'} 分享了直播`
-              : `${event.viewer?.nickname ?? '觀眾'} 互動`;
+              ? `${nickname} 分享了直播`
+              : `${nickname} 互動`;
     const dispatch = this.buildDispatch(rule, builtin, event.viewer, text, event.source === 'simulator');
     this.push(dispatch);
   }
@@ -159,7 +178,7 @@ export class AnimationEngine extends EventEmitter {
     test: boolean
   ): AnimationDispatch {
     const profile = this.profile(rule.trigger);
-    const asset = rule.assetId ? assets.get(rule.assetId) : null;
+    const asset = rule.assetId && rule.assetId !== 'none' ? assets.get(rule.assetId) : null;
     const assetIsAudio = asset?.kind === 'audio';
     const animation: ActiveAnimation = {
       id: `anim-${randomUUID()}`,

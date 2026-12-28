@@ -26,8 +26,10 @@ export interface ParsedCommand {
 }
 
 export function parseCommand(comment: string): ParsedCommand {
+  const hashtag = /^[#＃]\s*(.+)$/u.exec(comment.trim());
+  if (hashtag) return { kind: 'request', argument: hashtag[1]!.trim() };
   const text = comment.trim().replace(/^[!！/／]+/, '').trim();
-  if (/^點歌(?=$|[\s，,。！!？?])/.test(text)) return { kind: 'request', argument: text.replace(/^點歌[\s，,]*/, '').trim() };
+  if (/^(?:點歌|sr)(?=$|[\s，,。！!？?])/i.test(text)) return { kind: 'request', argument: text.replace(/^(?:點歌|sr)[\s，,]*/i, '').trim() };
   if (/^(歌單|點歌清單|待播清單)(?=$|[\s，,。！!？?])/.test(text)) return { kind: 'list', argument: '' };
   if (/^(現在播放|正在播放|目前歌曲|nowplaying)(?=$|[\s，,。！!？?])/i.test(text)) return { kind: 'now', argument: '' };
   if (/^取消點歌(?=$|[\s，,。！!？?])/.test(text)) return { kind: 'cancel', argument: '' };
@@ -119,11 +121,11 @@ export async function handleCommentCommand(event: LiveEvent, deps: CommandDeps):
       const song = songs[0]!;
       const withRequester: Song = {
         ...song,
-        alternatives: songs.slice(1, 5).map(({ videoId, title, channelTitle, durationSec, thumbnailUrl }) => ({ videoId, title, channelTitle, durationSec, thumbnailUrl })),
+        alternatives: songs.slice(1).filter((candidate) => !candidate.assetId).slice(0, 4).map(({ videoId, title, channelTitle, durationSec, thumbnailUrl }) => ({ videoId, title, channelTitle, durationSec, thumbnailUrl })),
         requestedBy: viewer
           ? { uniqueId: viewer.uniqueId, nickname: viewer.nickname, isVip: Boolean(viewer.isVip) }
           : undefined,
-        source: parsed.kind === 'video' ? 'url' : 'search'
+        source: song.assetId ? 'local' : parsed.kind === 'video' ? 'url' : 'search'
       };
       const result = deps.addToQueue(withRequester);
       deps.reply(result.message);

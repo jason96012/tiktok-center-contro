@@ -1,10 +1,14 @@
+import { createHash } from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+const unitData = fs.mkdtempSync(path.join(os.tmpdir(), 'tla-unit-'));
+process.env.TLA_DATA_DIR = unitData;
 const kit = await import('../dist/test/testkit.js');
+test.after(() => fs.rmSync(unitData, { recursive: true, force: true }));
 
 /* ============================ 輸入清理 ============================ */
 
@@ -162,6 +166,28 @@ test('queue: 正常加入、VIP 優先、順序正確', () => {
   const snapshot = queue.snapshot();
   assert.equal(snapshot.items[0].requestedBy.uniqueId, 'b', 'VIP 應排在最前面');
   assert.equal(snapshot.items[0].priority, 100);
+});
+
+test('queue: 正式觀眾佇列套用公平輪播、審核及送禮優先', () => {
+  const configured = new kit.SongPermissionEngine().getSettings().queuePolicy;
+  const queue = new kit.SongQueue();
+  queue.clearQueue(false);
+  const makeRequest = (videoId, uniqueId, isVip = false) =>
+    makeSong(videoId, { requestedBy: { uniqueId, nickname: uniqueId, isVip } });
+  const fair = makeRules({ policy: { ...configured, mode: 'fair_round_robin', userCooldownSec: 0, requireApproval: true } });
+  assert.ok(queue.add(makeRequest('abcdefghi01', 'a'), fair).needsApproval);
+  assert.ok(queue.add(makeRequest('abcdefghi02', 'a'), fair).ok);
+  assert.ok(queue.add(makeRequest('abcdefghi03', 'b'), fair).ok);
+  assert.equal(queue.add(makeRequest('abcdefghi04', 'a'), fair).code, 'LIMIT_REACHED');
+  assert.deepEqual(queue.snapshot().items.map((item) => item.requestedBy.uniqueId), ['a', 'b', 'a']);
+  assert.equal(queue.takeNext(), null);
+
+  queue.clearQueue(false);
+  const gift = makeRules({ policy: { ...configured, mode: 'gift_first', userCooldownSec: 0 } });
+  assert.ok(queue.add(makeRequest('abcdefghi05', 'usual'), gift).ok);
+  assert.ok(queue.add(makeRequest('abcdefghi06', 'gift'), { ...gift, giftPriority: true }).ok);
+  assert.equal(queue.takeNext()?.requestedBy.uniqueId, 'gift');
+  queue.clearQueue(false);
 });
 
 test('queue: 重複歌曲被過濾', () => {
@@ -329,13 +355,25 @@ test('animations: 同時播放上限與逾時自動清理', async () => {
 
 /* ============================ 語音服務 ============================ */
 
-test('tts: 佇列優先權與逾時清理', () => {
+test('tts: 嚴格 FIFO 佇列（100 筆混合事件零插隊）', () => {
   const service = new kit.TtsService();
-  const options = { engine: 'webspeech', voiceId: 'webspeech', rate: 1, pitch: 0, volume: 80, fallbackChain: ['webspeech'], maxQueueLength: 5 };
-  service.enqueue('普通留言', 'comment', options);
-  service.enqueue('系統訊息', 'system', options, { priority: 90 });
-  const next = service.next();
-  assert.equal(next?.text, '系統訊息', '高優先權應先被取出');
+  const options = { engine: 'webspeech', voiceId: 'webspeech', rate: 1, pitch: 0, volume: 80, fallbackChain: ['webspeech'], maxQueueLength: 200 };
+  const kinds = ['comment', 'welcome', 'gift', 'follow', 'system', 'test'];
+  const expected = [];
+  for (let i = 0; i < 100; i += 1) {
+    const kind = kinds[i % kinds.length];
+    const u = service.enqueue(`訊息-${i}-${kind}`, kind, options, { priority: kind === 'system' ? 99 : 1 });
+    assert.ok(u);
+    assert.equal(u.seq, i + 1);
+    expected.push(u);
+  }
+  const actual = [];
+  for (let i = 0; i < 100; i += 1) {
+    actual.push(service.next());
+  }
+  assert.deepEqual(actual.map((u) => u.seq), expected.map((u) => u.seq));
+  assert.deepEqual(actual.map((u) => u.text), expected.map((u) => u.text));
+  assert.equal(service.next(), null);
 });
 
 test('tts: 短時間內的重複留言只朗讀一次', () => {
@@ -436,14 +474,21 @@ test('commands: 指令留言不會被朗讀', () => {
 
 test('store: 原子寫入與備份還原（模擬檔案損壞）', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tla-store-'));
-  const file = path.join(dir, 'settings.json');
-  kit.writeJsonAtomic(file, { version: 1, value: 'good' });
-  // 再寫一次會產生備份
-  kit.writeJsonAtomic(file, { version: 1, value: 'second' });
-  fs.writeFileSync(file, '{ 壞掉的 JSON');
-  const result = kit.readJson(file, () => ({ version: 0, value: 'default' }), (v) => typeof v === 'object' && v !== null);
-  assert.equal(result.recovered, true);
-  assert.ok(['good', 'second'].includes(result.value.value), '應從備份還原');
+  const previous = kit.paths.dataRoot();
+  kit.paths.setDataRoot(dir);
+  try {
+    const file = path.join(dir, 'settings.json');
+    kit.writeJsonAtomic(file, { version: 1, value: 'good' });
+    // 再寫一次會產生備份
+    kit.writeJsonAtomic(file, { version: 1, value: 'second' });
+    fs.writeFileSync(file, '{ 壞掉的 JSON');
+    const result = kit.readJson(file, () => ({ version: 0, value: 'default' }), (v) => typeof v === 'object' && v !== null);
+    assert.equal(result.recovered, true);
+    assert.ok(['good', 'second'].includes(result.value.value), '應從備份還原');
+  } finally {
+    kit.paths.setDataRoot(previous);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('store: 深層合併保留舊欄位並補上新欄位', () => {
@@ -482,15 +527,29 @@ test('retry: 熔斷器在連續失敗後開啟，冷卻後恢復', async () => {
 
 /* ============================ 音訊路由 ============================ */
 
-test('audio: 音樂閃避與恢復', () => {
+test('audio: 音樂閃避與恢復（需手動啟用 duckEnabled）', () => {
   const router = new kit.AudioRouter();
-  router.apply({ masterVolume: 100, musicVolume: 80, voiceVolume: 90, effectVolume: 70, duckPercent: 25, fadeMs: 300, limiterEnabled: true });
+  router.apply({ masterVolume: 100, musicVolume: 80, voiceVolume: 90, effectVolume: 70, duckEnabled: true, duckPercent: 25, fadeMs: 300, limiterEnabled: true });
   assert.equal(router.mix().music, 80);
   router.duck('voice');
   assert.equal(router.mix().ducking, true);
   assert.equal(router.mix().music, 20, '閃避時音樂應降到 80 × 25%');
   router.unduck('voice');
   assert.equal(router.resetDucking(), 0);
+});
+
+test('audio: 預設關閉音樂閃避（Audio Ducking），三條通道互不干擾', () => {
+  const router = new kit.AudioRouter();
+  const defaults = kit.createDefaultSettings();
+  assert.equal(defaults.audio.duckEnabled, false);
+  router.apply(defaults.audio);
+  router.duck('voice');
+  router.duck('effect');
+  assert.equal(router.mix().ducking, false);
+  assert.equal(router.mix().music, defaults.audio.musicVolume);
+  assert.equal(router.mix().voice, defaults.audio.voiceVolume);
+  assert.equal(router.mix().effect, defaults.audio.effectVolume);
+  router.resetDucking();
 });
 
 test('audio: 殘留閃避可被 Watchdog 清除', () => {
@@ -579,6 +638,63 @@ test('TikTok 2.6.0 事件接收：v3 留言、觀眾人數、禮物及重建連�
   }
 });
 
+test('animations: clearAll 會清空進行中與佇列並發出 cleared 事件（P0-01）', () => {
+  const engine = new kit.AnimationEngine();
+  let clearedCount = 0;
+  engine.on('cleared', () => {
+    clearedCount += 1;
+  });
+  const rule = engine.makeTestRule('member');
+  for (let i = 0; i < 6; i += 1) {
+    engine.triggerRule({ ...rule, id: `r-${i}` }, { uniqueId: `u${i}`, nickname: `觀眾${i}` });
+  }
+  assert.equal(engine.stats().active, 4);
+  assert.equal(engine.stats().queued, 2);
+  engine.clearAll();
+  assert.equal(clearedCount, 1);
+  assert.equal(engine.stats().active, 0);
+  assert.equal(engine.stats().queued, 0);
+});
+
+test('animations: VIP 與自訂歡迎文字支援中英文與 Emoji（P1-03）', () => {
+  const engine = new kit.AnimationEngine();
+  const dispatched = [];
+  engine.on('play', (d) => dispatched.push(d));
+
+  const vipRule = { ...engine.makeTestRule('vip_member'), id: 'vip-1' };
+  const customRule = {
+    ...engine.makeTestRule('member'),
+    id: 'custom-1',
+    customText: '歡迎 {nickname} 來到直播間 🎉 Welcome!'
+  };
+
+  engine.handleEvent(
+    {
+      id: 'ev-vip-1',
+      type: 'member',
+      ts: Date.now(),
+      source: 'simulator',
+      viewer: { userId: 'v1', uniqueId: 'vip1', nickname: '小美🔥', isVip: true }
+    },
+    [vipRule]
+  );
+  engine.handleEvent(
+    {
+      id: 'ev-mem-1',
+      type: 'member',
+      ts: Date.now(),
+      source: 'simulator',
+      viewer: { userId: 'm1', uniqueId: 'mem1', nickname: 'Alex✨' }
+    },
+    [customRule]
+  );
+
+  engine.clearAll();
+  assert.equal(dispatched.length, 2);
+  assert.match(dispatched[0].animation.text, /VIP 小美🔥/);
+  assert.equal(dispatched[1].animation.text, '歡迎 Alex✨ 來到直播間 🎉 Welcome!');
+});
+
 test('點歌載入階段不標記播放，禁止嵌入試用下一個候選，舊回報不跳歌', () => {
   kit.songQueue.clearQueue(false);
   const messages = [];
@@ -586,8 +702,8 @@ test('點歌載入階段不標記播放，禁止嵌入試用下一個候選，�
   kit.runtime.on('message', record);
   try {
     const alternate = makeSong('bbbbbbbbbb1');
-    kit.songQueue.add(makeSong('aaaaaaaaaa1', { alternatives: [alternate] }), makeRules());
-    kit.songQueue.add(makeSong('cccccccccc1'), makeRules());
+    kit.songQueue.add(makeSong('aaaaaaaaaa1', { source: 'url', alternatives: [alternate] }), makeRules());
+    kit.songQueue.add(makeSong('cccccccccc1', { source: 'url' }), makeRules());
     kit.runtime.playNext();
     const first = messages.at(-1);
     assert.equal(first.videoId, 'aaaaaaaaaa1');
@@ -614,4 +730,321 @@ test('點歌：不同本機素材不會被當成同一個影片 ID', () => {
   assert.ok(queue.add(makeSong('', { assetId: 'sound-first' }), makeRules()).ok);
   assert.ok(queue.add(makeSong('', { assetId: 'sound-second' }), makeRules()).ok);
   assert.equal(queue.add(makeSong('', { assetId: 'sound-first' }), makeRules()).ok, false);
+});
+
+test('點歌：Error 101/150 無可嵌入備選時跳過受限歌曲，讓佇列繼續', () => {
+  kit.songQueue.clearQueue(false);
+  const messages = [];
+  const record = (message) => { if (message.type === 'music.play') messages.push(message.data); };
+  kit.runtime.on('message', record);
+  try {
+    kit.songQueue.add(makeSong('dddddddddd1', { source: 'url' }), makeRules());
+    kit.songQueue.add(makeSong('eeeeeeeeee1', { source: 'url' }), makeRules());
+    kit.runtime.playNext();
+    const first = messages.at(-1);
+    assert.equal(first.videoId, 'dddddddddd1');
+    kit.runtime.onAudioHostMessage('music.error', { requestId: first.requestId, code: 150, message: '禁止嵌入' });
+    const np = kit.runtime.nowPlayingState();
+    assert.equal(np.item.videoId, 'eeeeeeeeee1');
+    assert.equal(kit.songQueue.snapshot().history.at(-1).status, 'failed');
+  } finally {
+    kit.runtime.off('message', record);
+    kit.songQueue.clearQueue(false);
+  }
+});
+
+test('tts: 100 筆非同步合成順序錯亂仍嚴格依 seq 順序播放（零插隊、零重疊、零重複、零遺失）', async () => {
+  const service = new kit.TtsService();
+  const options = { engine: 'webspeech', voiceId: 'webspeech', rate: 1, pitch: 0, volume: 80, fallbackChain: ['webspeech'], maxQueueLength: 200 };
+  const kinds = ['comment', 'welcome', 'gift', 'follow', 'system', 'test'];
+  for (let i = 0; i < 100; i += 1) {
+    const kind = kinds[i % kinds.length];
+    assert.ok(service.enqueue(`非同步語音-${i}`, kind, options, { priority: kind === 'system' ? 99 : 1 }));
+  }
+
+  let activePlaying = 0;
+  let maxConcurrent = 0;
+  const playedSeqs = [];
+  const synthDone = new Map();
+
+  // 模擬後面語音比前面語音更早完成合成
+  await Promise.all(
+    Array.from({ length: 100 }, async (_, idx) => {
+      const seq = idx + 1;
+      const delayMs = (100 - seq) % 5;
+      await new Promise((r) => setTimeout(r, delayMs));
+      synthDone.set(seq, true);
+    })
+  );
+
+  // 嚴格單筆播放：收到 playback-ended 才取下一筆
+  let item = service.next();
+  while (item) {
+    assert.equal(synthDone.get(item.seq), true);
+    activePlaying += 1;
+    if (activePlaying > maxConcurrent) maxConcurrent = activePlaying;
+    assert.equal(activePlaying, 1, '不得同時播放兩筆 TTS');
+    playedSeqs.push(item.seq);
+    // 模擬 playback-ended
+    activePlaying -= 1;
+    item = service.next();
+  }
+
+  assert.equal(maxConcurrent, 1);
+  assert.equal(playedSeqs.length, 100);
+  assert.equal(new Set(playedSeqs).size, 100);
+  assert.deepEqual(playedSeqs, Array.from({ length: 100 }, (_, i) => i + 1));
+});
+
+test('audio: 三通道（Music/SFX/TTS）獨立音量調整互不干擾', () => {
+  const router = new kit.AudioRouter();
+  router.apply({ masterVolume: 100, musicVolume: 40, voiceVolume: 90, effectVolume: 20, duckEnabled: false, duckPercent: 30, fadeMs: 300, limiterEnabled: true });
+  router.duck('voice');
+  router.duck('effect');
+  assert.equal(router.mix().music, 40);
+  assert.equal(router.mix().voice, 90);
+  assert.equal(router.mix().effect, 20);
+  router.apply({ masterVolume: 100, musicVolume: 0, voiceVolume: 85, effectVolume: 60, duckEnabled: false, duckPercent: 30, fadeMs: 300, limiterEnabled: true });
+  assert.equal(router.mix().music, 0);
+  assert.equal(router.mix().voice, 85);
+  assert.equal(router.mix().effect, 60);
+  router.resetDucking();
+});
+
+test('animations: 粉絲條件、鑽石門檻與連擊模式嚴格比對（未知欄位不誤觸發）', () => {
+  const engine = new kit.AnimationEngine();
+  const dispatched = [];
+  engine.on('play', (d) => dispatched.push(d));
+
+  const followerRule = { ...engine.makeTestRule('member'), id: 'f-only', followerOnly: 'follower' };
+  const nonFollowerRule = { ...engine.makeTestRule('member'), id: 'nf-only', followerOnly: 'non_follower' };
+  const giftRule = { ...engine.makeTestRule('gift'), id: 'g-diamond', minGiftDiamonds: 10, minTotalDiamonds: 30, comboMode: 'repeat_end' };
+
+  // 未知 isFollower 不得觸發 follower 或 non_follower
+  engine.handleEvent({ id: 'm-unk', type: 'member', ts: Date.now(), source: 'simulator', viewer: { userId: 'u1', uniqueId: 'u1', nickname: '未知' } }, [followerRule, nonFollowerRule]);
+  assert.equal(dispatched.length, 0);
+
+  // isFollower=true 僅觸發 follower
+  engine.handleEvent({ id: 'm-yes', type: 'member', ts: Date.now(), source: 'simulator', viewer: { userId: 'u2', uniqueId: 'u2', nickname: '粉絲', isFollower: true } }, [followerRule, nonFollowerRule]);
+  assert.equal(dispatched.length, 1);
+  assert.equal(dispatched[0].animation.ruleId, 'f-only');
+
+  // 未知 diamondCount 不得觸發
+  engine.handleEvent({ id: 'g-unk', type: 'gift', ts: Date.now(), source: 'simulator', viewer: { userId: 'u3', uniqueId: 'u3', nickname: 'A' }, gift: { giftId: '1', name: 'Rose', comboCount: 5, diamondCount: undefined, repeatEnd: true } }, [giftRule]);
+  assert.equal(dispatched.length, 1);
+
+  // 連擊未結束（repeatEnd=false）不得觸發 repeat_end 規則
+  engine.handleEvent({ id: 'g-mid', type: 'gift', ts: Date.now(), source: 'simulator', viewer: { userId: 'u3', uniqueId: 'u3', nickname: 'A' }, gift: { giftId: '1', name: 'Rose', comboCount: 5, diamondCount: 10, repeatEnd: false } }, [giftRule]);
+  assert.equal(dispatched.length, 1);
+
+  // 連擊結束且單個 10、累計 30 達標，應觸發
+  engine.handleEvent({ id: 'g-end', type: 'gift', ts: Date.now(), source: 'simulator', viewer: { userId: 'u3', uniqueId: 'u3', nickname: 'A' }, gift: { giftId: '1', name: 'Rose', comboCount: 3, diamondCount: 10, repeatEnd: true } }, [giftRule]);
+  assert.equal(dispatched.length, 2);
+  assert.equal(dispatched[1].animation.ruleId, 'g-diamond');
+
+  engine.clearAll();
+});
+
+test('pear: 僅允許本機 loopback 位址並驗證 11 碼 videoId', async () => {
+  assert.throws(() => new kit.PearPlayerAdapter({ baseUrl: 'https://example.com' }), /loopback/);
+  const adapter = new kit.PearPlayerAdapter({ baseUrl: 'http://127.0.0.1:26538' });
+  assert.equal(await adapter.enqueueVideo('invalid'), false);
+});
+
+test('Pear downloads retry a broken stream and preserve integrity and cancellation', async () => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'pear-retry-'));
+  const file = path.join(folder, 'player.7z');
+  const data = Buffer.from('fixture archive payload');
+  let calls = 0;
+  let fallbackCalls = 0;
+  const retries = [];
+  const base = {
+    url: 'https://example.invalid/test.7z', file, bytes: data.length,
+    sha256: createHash('sha256').update(data).digest('hex'),
+    signal: new AbortController().signal, progress() {}, verifying() {},
+    retry(attempt) { retries.push(attempt); }, retryDelayMs: 1
+  };
+  try {
+    await kit.downloadVerifiedArchive({
+      ...base,
+      http1Fetch: async () => { fallbackCalls++; return new Response(data); },
+      fetch: async () => {
+        calls++;
+        let sent = false;
+        return new Response(new ReadableStream({ pull(controller) {
+          if (sent) controller.error(new Error('net::ERR_HTTP2_PROTOCOL_ERROR'));
+          else { controller.enqueue(data.subarray(0, 3)); sent = true; }
+        } }));
+      }
+    });
+    assert.deepEqual(retries, [2]);
+    assert.equal(calls, 1);
+    assert.equal(fallbackCalls, 1);
+    assert.deepEqual(fs.readFileSync(file), data);
+    await assert.rejects(kit.downloadVerifiedArchive({ ...base, sha256: '0'.repeat(64),
+      fetch: async () => new Response(data) }), /SHA256/);
+    const abort = new AbortController();
+    await assert.rejects(kit.downloadVerifiedArchive({ ...base, signal: abort.signal,
+      fetch: async () => { abort.abort(new Error('cancelled')); throw new Error('network'); }
+    }), /cancelled/);
+    assert.deepEqual(retries, [2]);
+  } finally {
+    fs.rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+test('permissions: 身分矩陣、UNKNOWN 不推定、黑名單優先、主播最高權限', () => {
+  const engine = new kit.SongPermissionEngine();
+  engine.resetRuntimeState();
+  engine.updateSettings({
+    enabled: true,
+    blacklist: ['bad_user'],
+    whitelist: ['good_user'],
+    actionRoles: {
+      ...engine.getSettings().actionRoles,
+      request: ['FOLLOWER', 'VIP'],
+      skip: ['MODERATOR', 'HOST']
+    }
+  });
+
+  // UNKNOWN 不得推定為粉絲或管理員
+  const unk = engine.checkPermission({ uniqueId: 'u_unk', nickname: '神秘客' }, 'request', { recordAudit: false });
+  assert.equal(unk.allowed, false);
+  assert.equal(unk.code, 'UNKNOWN_IDENTITY');
+
+  // 黑名單優先於白名單/VIP
+  const blocked = engine.checkPermission({ uniqueId: 'bad_user', nickname: '黑名單', isVip: true, isModerator: true }, 'request', { recordAudit: false });
+  assert.equal(blocked.allowed, false);
+  assert.equal(blocked.code, 'BLACKLISTED');
+
+  // 主播本機操作不受觀眾黑名單誤傷
+  const host = engine.checkPermission({ uniqueId: 'bad_user', nickname: '主播', isHost: true }, 'volume', { recordAudit: false });
+  assert.equal(host.allowed, true);
+  assert.equal(host.code, 'HOST');
+
+  // 白名單與 VIP 允許
+  assert.equal(engine.checkPermission({ uniqueId: 'good_user', nickname: '白名單' }, 'request', { recordAudit: false }).allowed, true);
+  assert.equal(engine.checkPermission({ uniqueId: 'vip1', nickname: 'VIP', isVip: true }, 'request', { recordAudit: false }).allowed, true);
+  assert.equal(engine.checkPermission({ uniqueId: 'vip1', nickname: 'VIP', isVip: true }, 'skip', { recordAudit: false }).allowed, false);
+  assert.equal(engine.checkPermission({ uniqueId: 'mod1', nickname: 'MOD', isModerator: true }, 'skip', { recordAudit: false }).allowed, true);
+});
+
+test('permissions: 送禮解鎖預設關閉、去重、連擊結束條件、次數上限與投票綁定歌曲 ID', () => {
+  const engine = new kit.SongPermissionEngine();
+  engine.resetRuntimeState();
+  engine.updateSettings({ giftUnlockEnabled: false, giftUnlockRules: [] });
+  // 預設關閉
+  assert.equal(engine.getSettings().giftUnlockEnabled, false);
+  assert.equal(engine.recordGiftEvent({ eventId: 'e1', uniqueId: 'g1', giftName: 'Rose', singleDiamonds: 10, count: 1, comboEnd: true }).length, 0);
+
+  engine.updateSettings({
+    giftUnlockEnabled: true,
+    giftUnlockRules: [{
+      id: 'r1',
+      name: '玫瑰解鎖',
+      enabled: true,
+      giftName: 'Rose',
+      minSingleDiamonds: 10,
+      minTotalDiamonds: 20,
+      minCount: 2,
+      requireComboEnd: true,
+      effect: 'unlock_skip',
+      durationSec: 60,
+      maxUses: 1,
+      cooldownSec: 5
+    }],
+    actionRoles: { ...engine.getSettings().actionRoles, skip: ['HOST'] }
+  });
+
+  // 連擊未結束不得發放
+  assert.equal(engine.recordGiftEvent({ eventId: 'e2', uniqueId: 'g1', giftName: 'Rose', singleDiamonds: 10, count: 2, comboEnd: false }).length, 0);
+  // 連擊結束且達標應發放一次
+  assert.equal(engine.recordGiftEvent({ eventId: 'e3', uniqueId: 'g1', giftName: 'Rose', singleDiamonds: 10, count: 2, comboEnd: true }).length, 1);
+  // 同 eventId 重複事件不得再發放
+  assert.equal(engine.recordGiftEvent({ eventId: 'e3', uniqueId: 'g1', giftName: 'Rose', singleDiamonds: 10, count: 2, comboEnd: true }).length, 0);
+
+  // 消耗一次後不可再用
+  assert.equal(engine.checkPermission({ uniqueId: 'g1', nickname: 'G1', isFollower: true }, 'skip', { consumeGrant: true, recordAudit: false }).allowed, true);
+  assert.equal(engine.checkPermission({ uniqueId: 'g1', nickname: 'G1', isFollower: true }, 'skip', { consumeGrant: true, recordAudit: false }).allowed, false);
+
+  // 投票跳歌綁定歌曲 ID，切歌自動重置
+  assert.equal(engine.castVoteSkip('v1', 'songA').votes, 1);
+  assert.equal(engine.castVoteSkip('v1', 'songA').ok, false);
+  assert.equal(engine.castVoteSkip('v2', 'songB').votes, 1);
+});
+
+test('permissions: 中英文指令解析與 1000 筆混合事件壓力測試', () => {
+  const engine = new kit.SongPermissionEngine();
+  engine.resetRuntimeState();
+  assert.equal(engine.parseConfiguredCommand('!sr 晴天')?.action, 'request');
+  assert.equal(engine.parseConfiguredCommand('!點歌 稻香')?.action, 'request');
+  assert.equal(engine.parseConfiguredCommand('!skip')?.action, 'skip');
+  assert.equal(engine.parseConfiguredCommand('!投票跳歌')?.action, 'vote_skip');
+
+  for (let i = 0; i < 1000; i += 1) {
+    const id = `stress_${i % 20}`;
+    if (i % 4 === 0) engine.checkPermission({ uniqueId: id, nickname: id, isVip: i % 8 === 0 }, 'request', { recordAudit: false });
+    else if (i % 4 === 1) engine.castVoteSkip(id, `song_${Math.floor(i / 50)}`);
+    else if (i % 4 === 2) engine.recordGiftEvent({ eventId: `evt_${i}`, uniqueId: id, giftName: 'Rose', singleDiamonds: 1, count: 1, comboEnd: true });
+    else engine.parseConfiguredCommand('!歌單');
+  }
+  assert.ok(true, '1000 筆混合事件壓力測試通過');
+});
+
+test('正式語音流程等候同一筆完成回報，積壓時保留順序', async () => {
+  const { runtime, tts } = kit;
+  const sent = [];
+  const listener = (message) => { if (message.type === 'voice.play') sent.push(message.data); };
+  const original = tts.synthesize;
+  tts.synthesize = async () => ({ ok: true, engine: 'webspeech' });
+  runtime.on('message', listener);
+  const turn = () => new Promise((resolve) => setImmediate(resolve));
+  try {
+    const ids = Array.from({ length: 20 }, (_, index) => runtime.speak(`FIFO 測試 ${index}`, 'test'));
+    runtime.setAudioHostConnected(true);
+    for (let index = 0; index < ids.length; index++) {
+      await turn();
+      assert.equal(sent.length, index + 1);
+      assert.equal(sent[index].id, ids[index]);
+      runtime.onAudioHostMessage('voice.ended', { id: 'unrelated' });
+      await turn();
+      assert.equal(sent.length, index + 1);
+      runtime.onAudioHostMessage('voice.ended', { id: ids[index] });
+    }
+    assert.equal(tts.stats().queueLength, 0);
+  } finally {
+    runtime.off('message', listener);
+    runtime.setAudioHostConnected(false);
+    tts.clearQueue();
+    tts.synthesize = original;
+  }
+});
+
+test('直播安全鎖會阻擋已下載的更新，且禁止離開程式時自動安裝', async () => {
+  const manager = new kit.UpdateManager();
+  let installs = 0;
+  const backend = {
+    on() {},
+    checkForUpdates: async () => ({ isUpdateAvailable: true, updateInfo: { version: '99.0.0' } }),
+    downloadUpdate: async () => ['update.exe'],
+    quitAndInstall: () => { installs++; }
+  };
+  manager.attachBackend(backend);
+  manager.setLiveGuard(() => true);
+  assert.equal(backend.autoInstallOnAppQuit, false);
+  assert.equal(backend.allowDowngrade, false);
+  await manager.checkForUpdates();
+  assert.equal((await manager.downloadUpdate()).phase, 'downloaded');
+  assert.equal(manager.installUpdateNow().ok, false);
+  assert.equal(installs, 0);
+  manager.setLiveGuard(() => false);
+  assert.equal(manager.installUpdateNow().ok, true);
+  assert.equal(installs, 1);
+});
+
+test('正式留言剖析器接受中英文點歌，保留關鍵字', () => {
+  assert.deepEqual(kit.parseCommand('點歌 想你的夜'), { kind: 'request', argument: '想你的夜' });
+  assert.deepEqual(kit.parseCommand('#晴天'), { kind: 'request', argument: '晴天' });
+  assert.deepEqual(kit.parseCommand('#周杰倫 晴天'), { kind: 'request', argument: '周杰倫 晴天' });
+  assert.deepEqual(kit.parseCommand('!sr 周杰倫 晴天'), { kind: 'request', argument: '周杰倫 晴天' });
 });

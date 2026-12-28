@@ -278,11 +278,44 @@ export default function EffectsPage(): JSX.Element {
                       {rule.trigger === 'gift' && <Select label="這個禮物的音效" value={rule.soundAsset ?? ''}
                         options={[{ value: '', label: '沿用送禮設定' }, ...soundOptions]}
                         onChange={(soundAsset) => void updateRule(rule.id, { soundAsset })} />}
+                      <Select
+                        label="粉絲條件"
+                        value={rule.followerOnly ?? 'any'}
+                        options={[
+                          { value: 'any', label: '不限（含未知身分）' },
+                          { value: 'follower', label: '僅粉絲（未知不觸發）' },
+                          { value: 'non_follower', label: '僅非粉絲（未知不觸發）' }
+                        ]}
+                        onChange={(followerOnly) => void updateRule(rule.id, { followerOnly: followerOnly as AnimationRule['followerOnly'] })}
+                      />
+                      {rule.trigger === 'gift' && (
+                        <Select
+                          label="連擊觸發模式"
+                          value={rule.comboMode ?? 'any'}
+                          options={[
+                            { value: 'any', label: '不限' },
+                            { value: 'repeat_end', label: '僅連擊結束時' },
+                            { value: 'combo_only', label: '僅連擊進行中' }
+                          ]}
+                          onChange={(comboMode) => void updateRule(rule.id, { comboMode: comboMode as AnimationRule['comboMode'] })}
+                        />
+                      )}
+                      <Field label="自訂顯示文字（可用 {nickname}）">
+                        <input
+                          className="input"
+                          value={rule.customText ?? ''}
+                          placeholder="例如：歡迎 {nickname} 來到直播間 🎉"
+                          aria-label="自訂顯示文字"
+                          onChange={(e) => void updateRule(rule.id, { customText: e.target.value })}
+                        />
+                      </Field>
                       <Slider label="播放時間" value={rule.durationSec} min={1} max={20} onChange={(v) => void updateRule(rule.id, { durationSec: v })} suffix=" 秒" />
                       <Slider label="動畫大小" value={rule.scale} min={20} max={150} onChange={(v) => void updateRule(rule.id, { scale: v })} suffix="%" />
                       {!EFFECT_GROUPS.some((group) => group === rule.trigger) && <Slider label="規則音效音量" value={rule.volume} min={0} max={100} onChange={(v) => void updateRule(rule.id, { volume: v })} suffix="%" />}
                       <Slider label="觸發冷卻" value={rule.cooldownSec} min={0} max={300} onChange={(v) => void updateRule(rule.id, { cooldownSec: v })} suffix=" 秒" hint="避免同一觀眾連續觸發" />
                       <Slider label="送禮數量門檻" value={rule.minGiftCount} min={0} max={100} onChange={(v) => void updateRule(rule.id, { minGiftCount: v })} suffix=" 個" />
+                      {rule.trigger === 'gift' && <Slider label="單個禮物鑽石門檻" value={rule.minGiftDiamonds ?? 0} min={0} max={1000} onChange={(v) => void updateRule(rule.id, { minGiftDiamonds: v })} suffix=" 鑽" hint="0 = 不限；未知鑽石數不觸發" />}
+                      {rule.trigger === 'gift' && <Slider label="累計禮物鑽石門檻" value={rule.minTotalDiamonds ?? 0} min={0} max={5000} step={10} onChange={(v) => void updateRule(rule.id, { minTotalDiamonds: v })} suffix=" 鑽" hint="單個鑽石 × 數量；未知鑽石數不觸發" />}
                       <Slider label="播放優先順序" value={rule.priority} min={0} max={100} onChange={(v) => void updateRule(rule.id, { priority: v })} hint="數字越大越優先" />
                     </div>
                   )}

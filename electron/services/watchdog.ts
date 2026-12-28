@@ -77,10 +77,7 @@ export class Watchdog extends EventEmitter {
     // 2) 語音逾時：佇列中有超過 60 秒的項目（表示音訊主機沒有回應）
     const stale = tts.peekAll().filter((u) => Date.now() - u.createdAt > 60_000);
     this.snapshot.staleVoices = stale.length;
-    if (stale.length > 0) {
-      tts.clearQueue();
-      this.record(`已清理 ${stale.length} 則逾時語音`);
-    }
+
 
     // 3) 音樂閃避殘留
     if (!tts.stats().speaking && audioRouter.activeDucks().length > 0) {

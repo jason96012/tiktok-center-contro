@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -10,13 +10,21 @@ import WebSocket from 'ws';
 
 test('單次特效連續 100 次、循環 GIF 清除、音效獨立及停止測試', { timeout: 120000 }, async () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'tla-effect-regression-'));
+  const diagDir = path.resolve('reports/effects-diagnostics');
   const proc = spawn(process.execPath, ['dist/main/headless.js'], {
     env: { ...process.env, TLA_DATA_DIR: dir, TLA_PORT: '0' },
     stdio: ['ignore', 'pipe', 'ignore']
   });
   let browser;
+  let page;
   let audioSocket;
   const receivedAudio = [];
+  const consoleLogs = [];
+  const pageErrors = [];
+  const wsEvents = [];
+  let lastIndex = -1;
+  let lastAnimId = '';
+  let apiFn;
   try {
     const info = await new Promise((resolve, reject) => {
       let out = '';
@@ -37,6 +45,7 @@ test('單次特效連續 100 次、循環 GIF 清除、音效獨立及停止測�
       assert.equal(response.status, 200);
       return response.json();
     }
+    apiFn = api;
 
     // 兩幀紅綠方塊，GIF 迴圈不限次數。
     const gif = Buffer.from('R0lGODlhAgACAIEAAP8AAAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACAAAACwAAAAAAgACAAAIBgABCAQQEAAh+QQBCAABACwAAAAAAgACAIEA/wAAAAAAAAAAAAAIBgABCAQQEAA7', 'base64');
@@ -54,10 +63,31 @@ test('單次特效連續 100 次、循環 GIF 清除、音效獨立及停止測�
     audioSocket.on('message', (data) => receivedAudio.push(JSON.parse(String(data))));
     await new Promise((resolve, reject) => { audioSocket.once('open', resolve); audioSocket.once('error', reject); });
     browser = await chromium.launch({ executablePath: process.env.TLA_CHROMIUM_EXECUTABLE });
-    const page = await browser.newPage();
+    page = await browser.newPage();
+    page.on('console', (msg) => consoleLogs.push(`[${msg.type()}] ${msg.text()}`));
+    page.on('pageerror', (err) => pageErrors.push(String(err)));
+
+    // 可靠的 Overlay WebSocket readiness handshake，避免第一筆特效遺失
+    let overlayReadyResolve;
+    const overlayReady = new Promise((resolve) => { overlayReadyResolve = resolve; });
+    page.on('websocket', (ws) => {
+      const safeUrl = ws.url().replace(/([?&]t=)[^&]+/, '$1REDACTED');
+      wsEvents.push(`open:${safeUrl}`);
+      ws.on('framereceived', (frame) => {
+        const text = String(frame.payload);
+        if (wsEvents.length < 300) wsEvents.push(`recv:${text.slice(0, 200)}`);
+        if (text.includes('"type":"hello"')) overlayReadyResolve();
+      });
+      ws.on('close', () => wsEvents.push(`close:${safeUrl}`));
+    });
+
     await page.clock.install();
     await page.goto(info.overlayUrl);
-    await delay(150);
+    await Promise.race([
+      overlayReady,
+      delay(5000).then(() => { throw new Error('Overlay WebSocket 未在 5 秒內完成 hello 握手'); })
+    ]);
+
     const layers = page.locator('.anim-layer');
     await page.evaluate(() => {
       window.startedIds = [];
@@ -71,8 +101,10 @@ test('單次特效連續 100 次、循環 GIF 清除、音效獨立及停止測�
     });
     const ids = [];
     for (let index = 0; index < 100; index++) {
+      lastIndex = index;
       const result = await api('/api/animation/trigger', { trigger: 'member', ruleId: rule.id });
       assert.ok(result.ok);
+      lastAnimId = result.id;
       ids.push(result.id);
       const layer = page.locator(`.anim-layer[data-anim-id="${result.id}"]`);
       await layer.waitFor({ state: 'visible' });
@@ -105,6 +137,25 @@ test('單次特效連續 100 次、循環 GIF 清除、音效獨立及停止測�
     assert.equal(stats.queued, 0);
     await page.clock.fastForward(20000);
     assert.equal(await layers.count(), 0);
+    assert.deepEqual(pageErrors, [], `瀏覽器發生未預期錯誤：${pageErrors.join('; ')}`);
+  } catch (err) {
+    mkdirSync(diagDir, { recursive: true });
+    let status = null;
+    try { status = apiFn ? await apiFn('/api/animation/status') : null; } catch { /* ignore */ }
+    let html = '';
+    try { html = page ? await page.content() : ''; } catch { /* ignore */ }
+    try { if (page) await page.screenshot({ path: path.join(diagDir, 'failure.png') }); } catch { /* ignore */ }
+    writeFileSync(path.join(diagDir, 'diagnostics.json'), JSON.stringify({
+      error: String(err),
+      lastIndex,
+      lastAnimId,
+      status,
+      consoleLogs,
+      pageErrors,
+      wsEvents: wsEvents.slice(-80)
+    }, null, 2));
+    writeFileSync(path.join(diagDir, 'dom.html'), html);
+    throw err;
   } finally {
     audioSocket?.terminate();
     await browser?.close();

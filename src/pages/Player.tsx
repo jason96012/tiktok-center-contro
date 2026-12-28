@@ -1,11 +1,11 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { parseYouTubeUrl } from '../../shared/sanitize.js';
 import { useStore } from '../lib/store.js';
-import { apiPost, uploadAsset } from '../lib/api.js';
+import { apiGet, apiPost, uploadAsset } from '../lib/api.js';
 import { Button, Card, EmptyState, formatDuration, PageHeader, ProgressBar, Slider, Stat, Tag } from '../components/ui.js';
 
 export default function PlayerPage(): JSX.Element {
-  const { nowPlaying, status, queue, settings, toast, assets } = useStore();
+  const { nowPlaying, status, queue, settings, toast, assets, patchSettings } = useStore();
   const audioAssets = (assets ?? []).filter((asset) => String(asset.mime).startsWith('audio/'));
   const [uploading, setUploading] = useState(false);
 
@@ -25,11 +25,206 @@ export default function PlayerPage(): JSX.Element {
     toast({ kind: result.ok ? 'ok' : 'warn', title: result.ok ? `已加入本機音樂：${title}` : '無法加入', detail: result.message });
   };
   const [volume, setVolume] = useState(settings?.youtube.musicVolume ?? 70);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchSource, setSearchSource] = useState<'auto' | 'local'>('auto');
+  const [lyricsText, setLyricsText] = useState('');
+  const [lyricsAuthorized, setLyricsAuthorized] = useState(false);
+  const [searching, setSearching] = useState(false);
+  const [searchError, setSearchError] = useState('');
+  const [searchResults, setSearchResults] = useState<Array<{ videoId: string; assetId?: string; title: string; channelTitle?: string; durationSec?: number; thumbnailUrl?: string }>>([]);
+  const [pear, setPear] = useState<{
+    status: { available: boolean; running: boolean; connected: boolean; lastError?: string };
+    download: { phase: string; percent: number; bytesPerSecond?: number; etaSeconds?: number; error?: string };
+    busy: boolean;
+  } | null>(null);
+  const [pearError, setPearError] = useState('');
+  const [repairing, setRepairing] = useState(false);
+  const refreshPear = async () => {
+    try {
+      setPear(await apiGet<NonNullable<typeof pear>>('/api/pear/status'));
+      setPearError('');
+    } catch (error) {
+      setPearError(String(error));
+    }
+  };
+
+  useEffect(() => {
+    void refreshPear();
+    const timer = window.setInterval(() => void refreshPear(), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const commandPear = async (command: 'repair' | 'cancel', force = false) => {
+    setRepairing(true);
+    try {
+      await apiPost('/api/pear/' + command, { force });
+      await refreshPear();
+    } catch (error) {
+      toast({ kind: 'error', title: '無法操作播放器', detail: String(error) });
+    } finally {
+      setRepairing(false);
+    }
+  };
+
+  const phase = pear?.download.phase ?? 'idle';
+  const phaseLabels: Record<string, string> = {
+    checking: '檢查安裝快取', downloading: '下載 Pear Desktop', verifying: '驗證下載檔',
+    extracting: '解壓縮並驗證檔案', connecting: '等待 Pear 本機 API 連線',
+    cancelled: '初始化已取消', error: '初始化失敗'
+  };
+
+  const runSearch = async (): Promise<void> => {
+    const q = searchQuery.trim();
+    if (!q) return;
+    setSearching(true);
+    setSearchError('');
+    try {
+      const res = await apiPost<{ ok: boolean; source?: string; data?: unknown; songs?: Array<{ videoId: string; assetId?: string; title: string; channelTitle?: string; durationSec?: number; thumbnailUrl?: string }>; errorCode?: string; error?: string }>('/api/music/search', { query: q, source: searchSource });
+      if (!res.ok) {
+        setSearchResults([]);
+        setSearchError(res.error || res.errorCode || '搜尋失敗，請確認 Pear Desktop 已啟動或稍後再試');
+        return;
+      }
+      setSearchResults(res.songs ?? []);
+      if (!res.songs?.length) setSearchError('找不到符合的歌曲，請換個關鍵字再試');
+    } catch (err) {
+      setSearchError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSearching(false);
+    }
+  };
+
+  const addSearchedSong = async (selection: typeof searchResults[number], mode: 'now' | 'next' | 'queue') => {
+    try {
+      const result = await apiPost<{ ok: boolean; message?: string }>('/api/queue/add', selection.assetId ? { assetId: selection.assetId, mode } : { selection, mode });
+      toast({ kind: result.ok ? 'ok' : 'warn', title: result.ok ? selection.title : '無法加入歌曲', detail: result.message });
+      if (result.ok) await useStore.getState().refresh();
+    } catch (error) {
+      toast({ kind: 'error', title: '無法加入歌曲', detail: String(error) });
+    }
+  };
 
   const item = nowPlaying?.item;
+  useEffect(() => { setLyricsText(''); setLyricsAuthorized(false); }, [item?.id]);
+  const updateLyrics = async (text: string) => {
+    try {
+      const result = await apiPost<{ ok: boolean; message: string }>('/api/music/lyrics', {
+        trackId: item?.id, text, authorized: lyricsAuthorized
+      });
+      toast({ kind: result.ok ? 'ok' : 'warn', title: result.message });
+    } catch (error) {
+      toast({ kind: 'error', title: '歌詞儲存失敗', detail: String(error) });
+    }
+  };
 
   return (
     <div>
+      <PageHeader
+        title="音樂控制中心"
+        description="管理 Pear Desktop、本機音訊、點歌與同步歌詞。"
+        actions={
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" onClick={() => void apiPost('/api/queue/previous')}>上一首</Button>
+            <Button size="sm" onClick={() => void apiPost('/api/queue/pause')}>暫停</Button>
+            <Button size="sm" onClick={() => void apiPost('/api/queue/resume')}>播放</Button>
+            <Button size="sm" variant="danger" onClick={() => void apiPost('/api/queue/skip')}>切歌</Button>
+          </div>
+        }
+      />
+      <nav aria-label="音樂設定捷徑" className="mb-4 flex flex-wrap gap-3 text-sm text-slate-300">
+        <a href="#/queue">點歌佇列</a>
+        <a href="#/songPermissions">點歌權限</a>
+        <a href="#/audio">音訊設定</a>
+        <a href="#/diagnostics">診斷與修復</a>
+      </nav>
+      <Card
+        title="音樂播放器狀態（Pear Desktop）"
+        description="自動偵測、啟動與異常修復；不需手動操作第三方播放器"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="space-y-0.5">
+            <div>
+              狀態：
+              <strong className={pear?.status.connected ? 'text-emerald-400' : 'text-amber-300'}>
+                {pear?.status.connected ? '已連線' : phaseLabels[phase] ??
+                  (pear?.status.available ? '尚未連線' : '尚未下載')}
+              </strong>
+            </div>
+            {phase === 'downloading' && pear && (
+              <div aria-live="polite">
+                <progress className="w-full" max={100} value={pear.download.percent} aria-label="Pear 下載進度" />
+                <span>{pear.download.percent}% · {((pear.download.bytesPerSecond ?? 0) / 1024 / 1024).toFixed(2)} MB/s</span>
+                <span> · {pear.download.etaSeconds === undefined ? '正在估算剩餘時間' : `約剩 ${pear.download.etaSeconds} 秒`}</span>
+              </div>
+            )}
+            {(pearError || pear?.status.lastError || pear?.download.error) && (
+              <div role="status" className="text-red-300">{pearError || pear?.status.lastError || pear?.download.error}</div>
+            )}
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {pear?.busy ? (
+              <Button size="sm" variant="ghost" disabled={repairing} onClick={() => void commandPear('cancel')}>取消初始化</Button>
+            ) : (
+              <>
+                <Button size="sm" disabled={repairing} onClick={() => void commandPear('repair')}>一鍵修復播放器</Button>
+                <Button size="sm" variant="ghost" disabled={repairing} onClick={() => void commandPear('repair', true)}>重新下載</Button>
+              </>
+            )}
+          </div>
+        </div>
+      </Card>
+      <Card
+        title="關鍵字搜尋點歌（免 API Key）"
+        description="與 TikTok 觀眾共用同一套搜尋服務（Pear Desktop）與唯一播放佇列"
+      >
+        <div className="flex flex-wrap gap-2">
+          <select aria-label="音樂搜尋來源" value={searchSource} onChange={(event) => setSearchSource(event.target.value === 'local' ? 'local' : 'auto')}
+            className="rounded-xl border border-white/10 bg-slate-900 px-3 text-sm text-slate-200">
+            <option value="auto">Pear 與本機素材庫</option>
+            <option value="local">僅本機素材庫</option>
+          </select>
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter') void runSearch(); }}
+            placeholder="輸入歌名或歌手，例如：周杰倫 晴天"
+            className="flex-1 min-w-[220px] rounded-xl border border-white/10 bg-white/[0.04] px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500"
+          />
+          <Button disabled={searching} onClick={() => void runSearch()}>
+            {searching ? '搜尋中…' : '搜尋歌曲'}
+          </Button>
+        </div>
+        {searchError && <p className="mt-2 text-xs text-amber-300">{searchError}</p>}
+        {searchResults.length > 0 && (
+          <ul className="mt-3 space-y-1.5">
+            {searchResults.slice(0, 10).map((song) => (
+              <li key={song.assetId ?? song.videoId} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.07] bg-white/[0.03] px-3 py-2">
+                <div className="flex items-center gap-3 min-w-0">
+                  {song.thumbnailUrl && <img src={song.thumbnailUrl} alt="" className="h-9 w-12 rounded object-cover" />}
+                  <div className="min-w-0">
+                    <div className="truncate text-[12.5px] font-medium text-slate-100">{song.title}</div>
+                    <div className="text-[11px] text-slate-400">
+                      {song.channelTitle ?? '未知歌手'}{song.durationSec ? ` · ${formatDuration(song.durationSec)}` : ''}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  <Button size="sm" onClick={() => void addSearchedSong(song, 'now')}>
+                    立即播放
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={() => void addSearchedSong(song, 'next')}>
+                    下一首
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={() => void addSearchedSong(song, 'queue')}>
+                    加入佇列
+                  </Button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Card>
       <Card
         title="本機音樂（合規的背景音樂）"
         description="需要純背景音樂、不想用 YouTube 時，請用這個：播放你自己的授權音樂檔，不經 YouTube、也沒有播放器規範問題"
@@ -62,17 +257,7 @@ export default function PlayerPage(): JSX.Element {
         )}
       </Card>
 
-      <PageHeader
-        title="YouTube 播放器"
-        description="音樂使用 YouTube 官方播放器播放，遵守平台條款，不繞過廣告或任何存取限制。音量與背景音樂閃避由音訊控制中心統一管理。"
-        actions={
-          <div className="flex gap-2">
-            <Button size="sm" onClick={() => void apiPost('/api/queue/pause')}>暫停</Button>
-            <Button size="sm" onClick={() => void apiPost('/api/queue/resume')}>播放</Button>
-            <Button size="sm" variant="danger" onClick={() => void apiPost('/api/queue/skip')}>切歌</Button>
-          </div>
-        }
-      />
+
 
       <div className="grid gap-6 lg:grid-cols-3">
         <Card title="目前播放" className="lg:col-span-2">
@@ -106,7 +291,7 @@ export default function PlayerPage(): JSX.Element {
                     void apiPost('/api/queue/volume', { volume: next });
                   }}
                   suffix="%"
-                  hint="語音或特效播放時，系統會自動降到設定的百分比"
+                  hint="開啟音樂閃避後，語音或特效才會降低音樂音量"
                 />
                 <div className="panel-tight px-4 py-3">
                   <p className="label">點播者</p>
@@ -125,8 +310,7 @@ export default function PlayerPage(): JSX.Element {
               </div>
 
               <div className="rounded-xl border border-white/[0.07] bg-white/[0.03] p-3.5 text-[12px] leading-relaxed text-slate-400">
-                <strong className="text-slate-200">看不到影片畫面是正常的。</strong> 本程式只播放音樂，
-                影像不會出現在直播畫面（避免與你的鏡頭衝突）。若你希望播出 MV，請自行在 OBS 擷取瀏覽器視窗。
+                音樂播放器和直播圖層分開運作。在 OBS 或 LIVE Studio 加入音訊擷取，就能讓直播收到播放器的聲音。
               </div>
             </div>
           ) : (
@@ -138,11 +322,34 @@ export default function PlayerPage(): JSX.Element {
         </Card>
 
         <div className="space-y-6">
+          <Card title="同步歌詞" description="貼上你有權在直播顯示的 LRC，與目前曲目綁定。">
+            {nowPlaying?.lyric && <p className="mb-2 text-sm">{nowPlaying.lyric}</p>}
+            {item && <details className="space-y-2 text-sm">
+              <summary>編輯此曲目的歌詞</summary>
+              <textarea aria-label="LRC 歌詞" value={lyricsText} onChange={(event) => setLyricsText(event.target.value)}
+                placeholder="[00:10.50] 第一行" className="w-full rounded border border-white/10 bg-transparent p-2" />
+              <label className="flex gap-2"><input type="checkbox" checked={lyricsAuthorized} onChange={(event) => setLyricsAuthorized(event.target.checked)} />我有權在直播顯示這份歌詞</label>
+              <div className="flex gap-2">
+                <Button disabled={!lyricsAuthorized || !lyricsText.trim()} onClick={() => void updateLyrics(lyricsText)}>儲存歌詞</Button>
+                <Button variant="ghost" onClick={() => void updateLyrics('')}>移除此曲目歌詞</Button>
+              </div>
+            </details>}
+          </Card>
+          <Card title="備用歌單" description="佇列播完後，輪流播放你選取且有公開播放授權的本機素材。">
+            {audioAssets.length ? audioAssets.map((asset) => {
+              const selected = settings?.youtube.fallbackAssetIds ?? [];
+              return <label key={asset.id} className="flex gap-2 py-1 text-sm">
+                <input type="checkbox" checked={selected.includes(asset.id)} onChange={(event) => void patchSettings({
+                  youtube: { fallbackAssetIds: event.target.checked ? [...selected, asset.id] : selected.filter((id) => id !== asset.id) }
+                })} />{asset.name}
+              </label>;
+            }) : <p className="text-xs text-slate-400">請先加入本機音訊。</p>}
+          </Card>
           <Card title="播放狀態">
             <div className="grid grid-cols-2 gap-3">
               <Stat label="狀態" value={statusLabel(nowPlaying?.status ?? 'idle')} />
               <Stat label="待播" value={queue.items.filter((i) => i.status === 'queued').length} hint="首" />
-              <Stat label="搜尋額度" value={`${status?.youtube.quotaUsed ?? 0}`} hint={`上限 ${status?.youtube.quotaLimit ?? 10000}`} />
+              <Stat label="Pear 搜尋" value={pear?.status.connected ? '已連線' : '尚未連線'} />
               <Stat label="音樂閃避" value={status?.audio.ducking ? '進行中' : '待機'} tone={status?.audio.ducking ? 'warn' : 'default'} />
             </div>
           </Card>

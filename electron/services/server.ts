@@ -1,4 +1,6 @@
-import type { EffectGroup } from '../../shared/types.js';
+import { saveLicensedLyrics } from './lyrics-provider.js';
+import { searchMusic } from './music-providers.js';
+import type { EffectGroup, TtsEngine, Song } from '../../shared/types.js';
 import { traceTikTok } from './tiktok-trace.js';
 import http from 'node:http';
 import fs from 'node:fs';
@@ -6,6 +8,10 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { logger } from './logger.js';
+import { songPermissions } from './song-permissions.js';
+import { updater } from './updater.js';
+import { pearManager } from './pear-manager.js';
+import { DEFAULT_SONG_PERMISSION_SETTINGS, type SongAction, type ViewerIdentity } from '../../shared/song-permissions.js';
 import { settings } from './settings.js';
 import { vault, type SecretName } from './vault.js';
 import { runtime } from './runtime.js';
@@ -143,6 +149,10 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
       socket.destroy();
       return;
     }
+    if (role === 'audio' && [...clients].some((client) => client.role === 'audio' && client.socket.readyState === 1)) {
+      socket.destroy();
+      return;
+    }
     wss.handleUpgrade(req, socket, head, (ws) => {
       const client: Client = { socket: ws, role };
       const kind = url.searchParams.get('kind');
@@ -174,10 +184,19 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
         runtime.setOverlayClients(Array.from(clients).filter((c) => c.role === 'overlay').length);
       });
       ws.send(JSON.stringify({ type: 'hello', data: { role: client.role, version: APP_VERSION } }));
+      if (client.role === 'audio') ws.send(JSON.stringify({ type: 'audio.output', data: settings.get().audio.outputDeviceId ?? '' }));
       // 連線後立即補上目前狀態，圖層不需要等下一次事件
       if (client.role === 'ui' || client.role === 'overlay') {
         ws.send(JSON.stringify({ type: 'status', data: runtime.status() }));
         ws.send(JSON.stringify({ type: 'nowplaying', data: runtime.nowPlayingState() }));
+        if (client.role === 'ui') {
+          ws.send(JSON.stringify({ type: 'events.snapshot', data: runtime.recentEvents(100) }));
+          ws.send(JSON.stringify({ type: 'queue.snapshot', data: songQueue.snapshot() }));
+        }
+        if (client.role === 'overlay') {
+          ws.send(JSON.stringify({ type: 'settings', data: { overlays: settings.get().overlays } }));
+          ws.send(JSON.stringify({ type: 'music.queue', data: publicMusicQueue() }));
+        }
       }
     });
   });
@@ -190,6 +209,16 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
     // 預覽模式的代理主機（例如 *.e2b.app）僅在開發預覽時放行
     return /(^|\.)e2b\.app$/.test(host) || /(^|\.)arena\./i.test(host) || host === '0.0.0.0';
   }
+
+  function publicMusicQueue() {
+    return songQueue.snapshot().items.filter((item) => item.status === 'queued')
+      .map(({ id, title }) => ({ id, title }));
+  }
+  const publishMusicQueue = () => {
+    broadcast('overlay', 'music.queue', publicMusicQueue());
+    broadcast('ui', 'queue.snapshot', songQueue.snapshot());
+  };
+  songQueue.on('changed', publishMusicQueue);
 
   function broadcast(target: 'ui' | 'overlay' | 'audio', type: string, data?: unknown): void {
     const payload = JSON.stringify({ type, data });
@@ -537,6 +566,15 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
 
     if (req.method === 'GET') {
       switch (pathname) {
+        case '/api/song-permissions':
+          json(200, { ok: true, settings: songPermissions.getSettings(), auditLog: songPermissions.getAuditLog(100) });
+          return;
+        case '/api/updater':
+          json(200, { ok: true, state: updater.getState() });
+          return;
+        case '/api/pear/status':
+          json(200, { ok: true, status: pearManager.status(), download: pearManager.getDownloadState(), busy: pearManager.busy });
+          return;
         case '/api/bootstrap':
           json(200, {
             ok: true,
@@ -623,9 +661,12 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
       switch (pathname) {
         case '/api/settings': {
           const next = settings.patch(body);
-          if (next.audio) runtime.onAudioHostMessage('settings.applied', null);
+          if (next.audio) {
+            runtime.onAudioHostMessage('settings.applied', null);
+            broadcast('audio', 'audio.output', next.audio.outputDeviceId ?? '');
+          }
           broadcast('ui', 'settings', next);
-          broadcast('overlay', 'settings', next);
+          broadcast('overlay', 'settings', { overlays: next.overlays });
           json(200, { ok: true, settings: next });
           return;
         }
@@ -633,6 +674,87 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
           const { createDefaultSettings } = await import('../../shared/defaults.js');
           const next = settings.replace(createDefaultSettings());
           json(200, { ok: true, settings: next });
+          return;
+        }
+        case '/api/song-permissions': {
+          const next = songPermissions.updateSettings(body as Record<string, unknown>);
+          broadcast('ui', 'song-permissions', next);
+          json(200, { ok: true, settings: next, auditLog: songPermissions.getAuditLog(100) });
+          return;
+        }
+        case '/api/song-permissions/reset': {
+          const next = songPermissions.updateSettings(DEFAULT_SONG_PERMISSION_SETTINGS);
+          broadcast('ui', 'song-permissions', next);
+          json(200, { ok: true, settings: next, auditLog: songPermissions.getAuditLog(100) });
+          return;
+        }
+        case '/api/song-permissions/simulate': {
+          const payload = body as { identity?: ViewerIdentity; action?: SongAction };
+          if (!payload?.identity || !payload?.action) {
+            json(400, { ok: false, error: '缺少模擬身分或操作參數' });
+            return;
+          }
+          const decision = songPermissions.checkPermission(payload.identity, payload.action, { recordAudit: true });
+          json(200, { ok: true, decision, auditLog: songPermissions.getAuditLog(100) });
+          return;
+        }
+        case '/api/updater/check': {
+          const state = await updater.checkForUpdates();
+          broadcast('ui', 'updater', state);
+          json(200, { ok: true, state });
+          return;
+        }
+        case '/api/updater/configure': {
+          const state = updater.configure(body as { channel?: 'stable' | 'beta'; autoCheck?: boolean; autoDownload?: boolean });
+          broadcast('ui', 'updater', state);
+          json(200, { ok: true, state });
+          return;
+        }
+        case '/api/updater/download': {
+          json(200, { state: await updater.downloadUpdate() });
+          return;
+        }
+        case '/api/updater/install': {
+          const result = updater.installUpdateNow();
+          json(result.ok ? 200 : 409, { ...result, state: updater.getState() });
+          return;
+        }
+        case '/api/updater/restart-check': {
+          json(200, { ok: true, ...updater.canRestartToInstall(), state: updater.getState() });
+          return;
+        }
+        case '/api/pear/repair': {
+          const accepted = pearManager.repair((body as { force?: boolean })?.force === true);
+          json(202, { ok: true, accepted, busy: pearManager.busy });
+          return;
+        }
+        case '/api/pear/cancel': {
+          pearManager.cancelDownload();
+          json(200, { ok: true });
+          return;
+        }
+        case '/api/music/lyrics': {
+          const { trackId, text, authorized } = body as { trackId?: string; text?: unknown; authorized?: boolean };
+          const song = runtime.nowPlayingState().item;
+          const ok = Boolean(song && song.id === trackId && typeof text === 'string' && text.length <= 60_000 &&
+            (!text.trim() || authorized === true) && saveLicensedLyrics(song, text));
+          if (ok) {
+            const data = runtime.nowPlayingState();
+            broadcast('ui', 'nowplaying', data);
+            broadcast('overlay', 'nowplaying', data);
+          }
+          json(200, { ok, message: ok ? '歌詞已更新' : '請確認曲目、LRC 時間標記與直播顯示授權' });
+          return;
+        }
+        case '/api/music/search': {
+          const query = sanitizeText((body as { query?: unknown })?.query, 200);
+          if (!query) {
+            json(400, { ok: false, error: '搜尋關鍵字不得為空' });
+            return;
+          }
+          const source = (body as { source?: unknown })?.source === 'local' ? 'local' : 'auto';
+          const result = await searchMusic(query, source);
+          json(200, { ...result, source: source === 'local' ? 'local' : 'pear' });
           return;
         }
         case '/api/assistant/start': {
@@ -648,6 +770,12 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
         case '/api/queue/skip': {
           runtime.skipCurrent('控制台操作');
           json(200, { ok: true, queue: songQueue.snapshot(), nowPlaying: runtime.nowPlayingState() });
+          return;
+        }
+        case '/api/queue/previous': {
+          const ok = runtime.replayPrevious();
+          json(200, { ok, message: ok ? '正在重播上一首' : '沒有可重播的上一首，或佇列已滿',
+            queue: songQueue.snapshot(), nowPlaying: runtime.nowPlayingState() });
           return;
         }
         case '/api/queue/pause': {
@@ -667,12 +795,14 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
           return;
         }
         case '/api/queue/add': {
-          const { query, url: videoUrl, assetId, uniqueId, nickname } = body as {
+          const { query, url: videoUrl, assetId, uniqueId, nickname, mode, selection } = body as {
             query?: string;
             url?: string;
             assetId?: string;
             uniqueId?: string;
             nickname?: string;
+            mode?: 'now' | 'next' | 'queue';
+            selection?: Pick<Song, 'videoId' | 'title' | 'channelTitle' | 'durationSec' | 'thumbnailUrl'>;
           };
           let songs: Awaited<ReturnType<typeof youtube.search>>['songs'] = [];
           if (assetId) {
@@ -695,6 +825,15 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
                 addedAt: Date.now()
               } as unknown as Awaited<ReturnType<typeof youtube.search>>['songs'][number]
             ];
+          } else if (selection && typeof selection.videoId === 'string' && /^[\w-]{11}$/.test(selection.videoId)) {
+            songs = [{
+              id: selection.videoId, videoId: selection.videoId,
+              title: sanitizeText(selection.title, 200) || selection.videoId,
+              channelTitle: sanitizeText(selection.channelTitle, 100),
+              durationSec: Number.isFinite(selection.durationSec) ? Math.max(0, selection.durationSec) : 0,
+              thumbnailUrl: typeof selection.thumbnailUrl === 'string' && /^https:\/\//i.test(selection.thumbnailUrl) ? selection.thumbnailUrl : '',
+              source: 'search', addedAt: Date.now()
+            }];
           } else if (videoUrl || query) {
             const input = videoUrl || query || '';
             const parsed = parseYouTubeUrl(input);
@@ -702,13 +841,10 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
               const song = await youtube.lookupVideo(parsed.videoId);
               if (song) songs = [song];
             } else if (!videoUrl && parsed.kind !== 'playlist' && !/^https?:\/\//i.test(input.trim())) {
-              const preferences = settings.get().youtube;
-              if (preferences.searchSource === 'auto') {
-                const result = await youtube.search(input, preferences.searchCacheTtlHours);
-                songs = result.songs;
-              }
+              const result = await searchMusic(input);
+              songs = result.songs;
               if (!songs.length) {
-                json(200, { ok: false, manualSearch: true, message: '自動搜尋無法選歌。請到 YouTube 搜尋，再貼上影片網址或 ID。' });
+                json(200, { ok: false, manualSearch: true, message: result.error ?? 'Pear 找不到符合的歌曲。你也可以貼上影片網址或 ID。' });
                 return;
               }
             }
@@ -732,7 +868,7 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
                 : undefined
             },
             {
-              autoApprove: s.youtube.autoApprove,
+              autoApprove: selection && !uniqueId ? true : s.youtube.autoApprove,
               vipPriority: s.youtube.vipPriority,
               maxPerUser: s.youtube.maxPerUser,
               maxDurationSec: s.youtube.maxDurationSec,
@@ -744,15 +880,20 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
               isBlacklisted: (id) => settings.isBlacklisted(id)
             }
           );
-          if (result.ok && !songQueue.current() && runtime.isRunning()) runtime.playNext();
-          // 手動加歌後若目前沒有播放中歌曲，立即開始播放
-          if (result.ok && !runtime.nowPlayingState().item) runtime.playNext();
+          if (result.ok && !result.needsApproval) {
+            if (mode === 'now' || mode === 'next') songQueue.playNext(result.item.id);
+            if (mode === 'now' && runtime.nowPlayingState().item) runtime.skipCurrent('主播立即播放');
+            else if (!runtime.nowPlayingState().item) runtime.playNext();
+          }
           json(200, { ok: result.ok, message: result.ok ? result.message : result.reason, queue: songQueue.snapshot() });
           return;
         }
         case '/api/queue/remove': {
           const id = String((body as { id?: string })?.id ?? '');
-          json(200, { ok: songQueue.remove(id), queue: songQueue.snapshot() });
+          if (id && runtime.nowPlayingState().item?.id === id) {
+            runtime.skipCurrent('主播移除目前歌曲');
+            json(200, { ok: true, queue: songQueue.snapshot() });
+          } else json(200, { ok: songQueue.remove(id), queue: songQueue.snapshot() });
           return;
         }
         case '/api/queue/approve': {
@@ -774,8 +915,12 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
         }
         case '/api/queue/clear': {
           songQueue.clearQueue(true);
+          if ((body as { waitingOnly?: boolean })?.waitingOnly === true) {
+            json(200, { ok: true, queue: songQueue.snapshot() });
+            return;
+          }
           // 清空歌單時也要停止目前播放，否則會停在舊歌、新點的歌不會開始
-          runtime.skipCurrent('清空歌單');
+          runtime.skipCurrent('清空歌單', false);
           json(200, { ok: true, queue: songQueue.snapshot() });
           return;
         }
@@ -787,27 +932,12 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
         }
         case '/api/tts/preview': {
           const { engine, voiceId, text } = body as { engine?: string; voiceId?: string; text?: string };
-          const s = settings.get();
-          const result = await tts.synthesize(sanitizeText(text ?? '你好，這是語音試聽', 120), {
-            engine: (engine as never) ?? s.tts.engine,
-            voiceId: voiceId ?? s.tts.voiceId,
-            rate: s.tts.rate,
-            pitch: s.tts.pitch,
-            volume: s.tts.volume,
-            fallbackChain: s.tts.fallbackChain,
-            maxQueueLength: 5
+          const id = runtime.speak(sanitizeText(text ?? '你好，這是語音試聽', 120), 'test', {}, {
+            ...(typeof engine === 'string' && ['edge', 'google', 'azure', 'windows', 'webspeech'].includes(engine)
+              ? { engine: engine as TtsEngine } : {}),
+            ...(typeof voiceId === 'string' ? { voiceId } : {})
           });
-          broadcast('audio', 'voice.play', {
-            id: `preview-${Date.now()}`,
-            text: sanitizeText(text ?? '你好，這是語音試聽', 120),
-            audioBase64: result.audioBase64,
-            mime: result.mime,
-            engine: result.engine,
-            rate: s.tts.rate,
-            pitch: s.tts.pitch,
-            volume: s.tts.volume
-          });
-          json(200, { ok: result.ok, engine: result.engine, errorCode: result.errorCode });
+          json(200, { ok: Boolean(id), id });
           return;
         }
         case '/api/animation/trigger': {
@@ -938,6 +1068,10 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
           return;
         }
         case '/api/simulate': {
+          if (runtime.isRunning() && settings.get().tiktok.adapter !== 'simulator') {
+            json(409, { ok: false, message: '正式直播執行中，請先停止助手並切換到模擬模式' });
+            return;
+          }
           const { type, comment, uniqueId, nickname, giftName, count } = body as {
             type?: LiveEventType;
             comment?: string;
@@ -951,7 +1085,7 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
             json(200, { ok: true, accepted, stats: (await import('./bus.js')).bus.stats() });
             return;
           }
-          const event = simulator.emit(type ?? 'comment', {
+          const { accepted, ...event } = simulator.emit(type ?? 'comment', {
             comment: comment ?? '模擬留言：主播好',
             giftName: giftName ?? '熊貓',
             comboCount: Number(count ?? 1),
@@ -959,8 +1093,8 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
               uniqueId: uniqueId ?? 'sim_tester',
               nickname: nickname ?? '模擬觀眾'
             }
-          }) as LiveEvent;
-          json(200, { ok: true, event });
+          });
+          json(200, { ok: accepted, accepted, event });
           return;
         }
         case '/api/selftest/run': {
@@ -973,7 +1107,7 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
           const s = settings.get();
           const notes: Array<{ level: 'ok' | 'warn' | 'blocked'; text: string }> = [];
           // 真的啟動執行流程（事件 → 動畫／語音／點歌）
-          if (!runtime.isRunning()) runtime.start();
+          if (!runtime.isRunning()) await runtime.start();
           notes.push({ level: 'ok', text: '直播助手已啟動（事件處理、動畫、語音、點歌都會運作）' });
 
           if (s.tiktok.adapter === 'simulator') {
@@ -981,7 +1115,11 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
           } else if (!s.tiktok.username) {
             notes.push({ level: 'blocked', text: '尚未設定 TikTok 帳號，真實事件不會進來（可先用模擬模式預覽）' });
           } else {
-            notes.push({ level: 'ok', text: `已連線設定：@${s.tiktok.username}（開播後會自動接收事件）` });
+            const tiktok = runtime.status().tiktok;
+            notes.push({ level: tiktok.state === 'connected' ? 'ok' : 'warn',
+              text: tiktok.state === 'connected' ? `TikTok 已連線：@${s.tiktok.username}`
+                : `TikTok 尚未連線：${tiktok.detail}` });
+
           }
 
           if (!s.tts.enabled) {
@@ -992,16 +1130,13 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
             notes.push({ level: 'ok', text: `語音朗讀已啟用（引擎：${tts.stats().activeEngine}）` });
           }
 
-          if (!youtube.hasApiKey()) {
-            notes.push({ level: 'blocked', text: '未設定 YouTube 金鑰：只能用「貼網址點歌」，關鍵字搜尋不可用（不影響其他功能）' });
+          if (!s.youtube.enabled) {
+            notes.push({ level: 'warn', text: '音樂播放目前關閉，可在系統設定開啟' });
+          } else if (pearManager.status().connected) {
+            notes.push({ level: 'ok', text: 'Pear Desktop 已連線，可免金鑰搜尋歌曲' });
           } else {
-            notes.push({ level: 'ok', text: 'YouTube 關鍵字搜尋已可用' });
-          }
-
-          if (s.youtube.enabled) {
-            notes.push({ level: 'ok', text: '點歌播放已啟用（使用可見的官方播放器，另支援本機音樂）' });
-          } else {
-            notes.push({ level: 'warn', text: '點歌播放目前關閉，可在「YouTube 播放器」頁開啟' });
+            notes.push({ level: 'warn', text: pearManager.status().lastError ??
+              (pearManager.busy ? 'Pear Desktop 正在初始化，可到音樂播放器查看進度' : 'Pear 尚未連線，可到音樂播放器執行修復') });
           }
 
           if ((runtime.status().serviceStates?.overlays?.state8 ?? '') !== 'running') {
@@ -1096,6 +1231,7 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
       return count;
     },
     close: async () => {
+      songQueue.off('changed', publishMusicQueue);
       for (const client of clients) client.socket.close();
       wss.close();
       await new Promise<void>((resolve) => server.close(() => resolve()));

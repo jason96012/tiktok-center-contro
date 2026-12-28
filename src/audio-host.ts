@@ -56,10 +56,23 @@ let analyser: AnalyserNode | null = null;
 
 let mix: Mix = { master: 100, music: 70, voice: 90, effect: 80, system: 60, ducking: false, fadeMs: 450, limiter: true };
 
+let outputDeviceId = '';
+async function applyOutput(target: AudioContext | HTMLMediaElement, deviceId: string): Promise<void> {
+  const device = target as typeof target & { setSinkId?: (id: string) => Promise<void> };
+  if (!device.setSinkId || !deviceId && outputDeviceId === '') return;
+  try {
+    await device.setSinkId(deviceId);
+  } catch {
+    await device.setSinkId('').catch(() => undefined);
+    send('audio.output.error', { message: '無法使用指定裝置，已改用預設輸出' });
+  }
+}
+
 function ensureContext(): AudioContext {
   if (context) return context;
   const Ctor = window.AudioContext ?? (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
   context = new Ctor();
+  if (outputDeviceId) void applyOutput(context, outputDeviceId);
   masterGain = context.createGain();
   voiceGain = context.createGain();
   effectGain = context.createGain();
@@ -86,9 +99,9 @@ function applyMix(): void {
   if (!context || !masterGain || !voiceGain || !effectGain) return;
   const now = context.currentTime;
   masterGain.gain.cancelScheduledValues(now);
-  masterGain.gain.linearRampToValueAtTime(Math.max(0.0001, mix.master / 100), now + 0.15);
-  voiceGain.gain.linearRampToValueAtTime(Math.max(0.0001, mix.voice / 100), now + 0.15);
-  effectGain.gain.linearRampToValueAtTime(Math.max(0.0001, mix.effect / 100), now + 0.15);
+  masterGain.gain.linearRampToValueAtTime(mix.master / 100, now + 0.15);
+  voiceGain.gain.linearRampToValueAtTime(mix.voice * voicePlaybackVolume / 10_000, now + 0.15);
+  effectGain.gain.linearRampToValueAtTime(mix.effect / 100, now + 0.15);
   applyMusicVolume();
 }
 
@@ -136,9 +149,9 @@ function debugState(): AudioDebugState {
     effectCount: effectPlayCount,
     musicReady: playerReady,
     // 播放器在初始化過程中可能還沒有完整方法，這裡一律做防護
-    musicState: player && playerReady ? Number(safeCall(() => player?.getPlayerState(), -1) ?? -1) : -1,
-    musicTime: player && playerReady ? Number(safeCall(() => player?.getCurrentTime(), 0) ?? 0) : 0,
-    musicVolume: player && playerReady ? Number(safeCall(() => player?.getVolume(), -1) ?? -1) : -1
+    musicState: localAudio ? (localAudio.paused ? 2 : 1) : player && playerReady ? Number(safeCall(() => player?.getPlayerState(), -1) ?? -1) : -1,
+    musicTime: localAudio ? localAudio.currentTime : player && playerReady ? Number(safeCall(() => player?.getCurrentTime(), 0) ?? 0) : 0,
+    musicVolume: localAudio ? localAudio.volume * 100 : player && playerReady ? Number(safeCall(() => player?.getVolume(), -1) ?? -1) : -1
   };
 }
 
@@ -363,9 +376,9 @@ async function playMusic(payload: MusicRequest): Promise<void> {
     if (pendingVideo !== payload || !player) return;
     currentMusic = { requestId: payload.requestId, videoId: payload.videoId };
     baseMusicVolume = payload.volume;
-    if (!mix.ducking) mix.music = payload.volume;
+
     player.loadVideoById({ videoId: payload.videoId, startSeconds: payload.startSec ?? 0 });
-    player.setVolume(Math.round(mix.music));
+    player.setVolume(Math.round(effectiveMusicVolume()));
     playbackTimer = setTimeout(() => {
       if (pendingVideo !== payload || player?.getPlayerState() === 1) return;
       sendMusic('music.error', { code: 'E_PLAYER_TIMEOUT', message: '播放器在 30 秒內未開始播放' });
@@ -400,11 +413,12 @@ async function playLocal(payload: { assetId?: string; url?: string; title?: stri
   player?.stopVideo();
   stopProgress();
   baseMusicVolume = payload.volume;
-  mix.music = payload.volume;
+
   localAudio = localEl;
   localEl.src = payload.url ? `${payload.url}${payload.url.includes('?') ? '&' : '?'}t=${encodeURIComponent(TOKEN)}` : '';
-  localEl.volume = Math.max(0, Math.min(1, mix.music / 100));
+  localEl.volume = Math.max(0, Math.min(1, effectiveMusicVolume() / 100));
   try {
+    if (outputDeviceId) await applyOutput(localEl, outputDeviceId);
     await localEl.play();
     setMode('播放本機音樂');
     sendMusic('music.started', { source: 'local', assetId: payload.assetId ?? '', title: payload.title ?? '' });
@@ -438,12 +452,16 @@ function startLocalProgress(): void {
   }, 1000);
 }
 
+function effectiveMusicVolume(): number {
+  return mix.music * mix.master * baseMusicVolume / 10_000;
+}
+
 function applyMusicVolume(): void {
-  if (localAudio && currentMusic?.assetId) localAudio.volume = Math.max(0, Math.min(1, mix.music / 100));
+  if (localAudio && currentMusic?.assetId) localAudio.volume = Math.max(0, Math.min(1, effectiveMusicVolume() / 100));
   if (!player || !playerReady) return;
   // 音樂音量 = 使用者設定 × 閃避比例；以 250ms 分 10 段平滑過渡，避免「啪」的爆音
   // mix.music 由主程序算出（含閃避），是唯一音量來源，避免兩邊各算一次
-  const target = Math.max(0, Math.min(100, Math.round(mix.music)));
+  const target = Math.max(0, Math.min(100, Math.round(effectiveMusicVolume())));
   const current = player.getVolume();
   smoothVolume(current, target, mix.fadeMs);
 }
@@ -493,6 +511,8 @@ interface VoicePayload {
   volume: number;
 }
 
+let voiceGeneration = 0;
+let voicePlaybackVolume = 100;
 let currentVoiceSource: AudioBufferSourceNode | null = null;
 
 async function playVoice(payload: VoicePayload): Promise<void> {
@@ -512,18 +532,21 @@ async function playVoice(payload: VoicePayload): Promise<void> {
 async function playVoiceBuffer(payload: VoicePayload): Promise<void> {
   if (!context || !voiceGain) return;
   stopVoice();
+  const generation = voiceGeneration;
   const binary = atob(payload.audioBase64 ?? '');
   const bytes = new Uint8Array(binary.length);
   for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
   const buffer = await context.decodeAudioData(bytes.buffer.slice(0));
+  if (generation !== voiceGeneration) return;
   lastVoiceEngine = payload.engine;
   lastVoiceBytes = bytes.length;
   const source = context.createBufferSource();
   source.buffer = buffer;
-  voiceGain.gain.setValueAtTime(Math.max(0.0001, (mix.voice / 100) * (payload.volume / 100)), context.currentTime);
+  voicePlaybackVolume = payload.volume;
+  voiceGain.gain.setValueAtTime(mix.voice * voicePlaybackVolume / 10_000, context.currentTime);
   source.connect(voiceGain);
   source.onended = () => {
-    currentVoiceSource = null;
+    if (currentVoiceSource === source) currentVoiceSource = null;
     send('voice.ended', { id: payload.id });
   };
   currentVoiceSource = source;
@@ -564,6 +587,7 @@ function speakWithBrowser(payload: VoicePayload): void {
 }
 
 function stopVoice(): void {
+  voiceGeneration += 1;
   if (currentVoiceSource) {
     try {
       currentVoiceSource.stop();
@@ -739,7 +763,7 @@ function connect(): void {
       case 'music.volume': {
         const volume = (message.data as { volume: number }).volume;
         baseMusicVolume = volume;
-        if (!mix.ducking) mix.music = volume;
+
         applyMusicVolume();
         break;
       }
@@ -756,6 +780,15 @@ function connect(): void {
       case 'test.tone':
         playTestTone((message.data as { id?: string } | undefined)?.id ?? `tone-${Date.now()}`);
         break;
+      case 'audio.output': {
+        const next = typeof message.data === 'string' ? message.data : '';
+        if (next !== outputDeviceId) {
+          if (context) void applyOutput(context, next);
+          if (localAudio) void applyOutput(localAudio, next);
+          outputDeviceId = next;
+        }
+        break;
+      }
       case 'settings': {
         const settings = message.data as { audio?: Mix; youtube?: { musicVolume: number } };
         if (settings.audio) {
@@ -775,6 +808,7 @@ function connect(): void {
     }
   };
   socket.onclose = () => {
+    stopVoice();
     for (const entry of activeEffects.values()) entry.stop();
     setTimeout(connect, Math.min(10_000, retry));
     retry = Math.min(10_000, retry * 1.8);

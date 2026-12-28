@@ -101,6 +101,7 @@ export interface YouTubeSettings {
   cooldownSec: number;
   blacklistKeywords: string[];
   defaultPlaylistUrl: string;
+  fallbackAssetIds?: string[];
   musicVolume: number;
   searchCacheTtlHours: number;
 }
@@ -162,8 +163,18 @@ export interface AnimationRule {
   matchGift: string;
   /** 送禮數量門檻 */
   minGiftCount: number;
+  /** 粉絲條件：'any' 不限、'follower' 僅粉絲、'non_follower' 僅非粉絲（未知身分不觸發） */
+  followerOnly?: 'any' | 'follower' | 'non_follower';
+  /** 單個禮物鑽石價值門檻（未知價值不觸發） */
+  minGiftDiamonds?: number;
+  /** 累計禮物鑽石價值門檻（diamondCount * comboCount；未知價值不觸發） */
+  minTotalDiamonds?: number;
+  /** 連擊觸發模式：'any' 不限、'repeat_end' 僅連擊結束、'combo_only' 僅連擊中 */
+  comboMode?: 'any' | 'repeat_end' | 'combo_only';
   assetId: string;
   soundAsset?: string;
+  /** 自訂顯示文字範本（可使用 {nickname} 變數） */
+  customText?: string;
   position: 'fullscreen' | 'top' | 'center' | 'bottom' | 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
   scale: number; // 10 - 150 (%)
   durationSec: number;
@@ -184,10 +195,19 @@ export interface AssetRecord {
 }
 
 export interface AudioSettings {
+  outputDeviceId?: string;
+  musicEnabled?: boolean;
+  voiceEnabled?: boolean;
+  effectEnabled?: boolean;
+  musicMuted?: boolean;
+  voiceMuted?: boolean;
+  effectMuted?: boolean;
   masterVolume: number;
   musicVolume: number;
   voiceVolume: number;
   effectVolume: number;
+  /** 是否啟用自動降低背景音樂音量（預設關閉） */
+  duckEnabled?: boolean;
   /** 語音/特效播放時，背景音樂降到原本的幾 % */
   duckPercent: number;
   fadeMs: number;
@@ -214,6 +234,10 @@ export interface OverlaySettings {
   fontScale: number;
   theme: 'dark' | 'light' | 'neon';
   showAvatar: boolean;
+  transparentMusic?: boolean;
+  musicColor?: string;
+  musicFont?: 'sans' | 'serif' | 'mono';
+  queueCount?: number;
 }
 
 export interface AppSettings {
@@ -344,6 +368,7 @@ export interface NowPlayingState {
   durationSec: number;
   volume: number;
   errorDetail?: string;
+  lyric?: string;
 }
 
 export interface OverlayPayload {

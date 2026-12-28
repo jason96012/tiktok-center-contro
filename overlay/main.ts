@@ -40,11 +40,12 @@ interface AnimationPayload {
 }
 
 interface NowPlaying {
-  item: { title: string; channelTitle: string; requestedBy?: { nickname: string } } | null;
+  item: { title: string; channelTitle: string; thumbnailUrl?: string; requestedBy?: { nickname: string } } | null;
   status: string;
   positionSec: number;
   durationSec: number;
   volume: number;
+  lyric?: string;
 }
 
 const state = {
@@ -52,7 +53,7 @@ const state = {
   queue: [] as Array<{ id: string; title: string; requestedBy?: { nickname: string } }>,
   comments: [] as Array<{ nickname: string; text: string; type: string }>,
   notifications: [] as Array<{ id: string; kind: string; text: string }>,
-  settings: null as { overlays: Record<string, { theme: string; fontScale: number; showAvatar: boolean }> } | null,
+  settings: null as { overlays: Record<string, { theme: string; fontScale: number; showAvatar: boolean; enabled?: boolean; transparentMusic?: boolean; musicColor?: string; musicFont?: string; queueCount?: number }> } | null,
   rules: [] as Array<{ assetId: string; name: string }>
 };
 
@@ -105,6 +106,10 @@ function handle(type: string | undefined, data: unknown): void {
       }
       break;
     }
+    case 'music.queue':
+      state.queue = data as typeof state.queue;
+      if (kind === 'queue' || kind === 'nowplaying') renderMusic();
+      break;
     case 'nowplaying':
       state.nowPlaying = data as NowPlaying;
       if (kind === 'nowplaying') renderNowPlaying();
@@ -130,20 +135,7 @@ function handle(type: string | undefined, data: unknown): void {
         state.comments = state.comments.slice(-12);
         renderComments();
       }
-      if (kind === 'gift' && event.type === 'gift') {
-        playAnimation({
-          id: `gift-${Date.now()}`,
-          ruleName: '送禮特效',
-          assetKind: 'builtin',
-          builtin: 'gift-burst',
-          url: null,
-          position: 'center',
-          scale: 100,
-          durationSec: 3,
-          text: `${event.viewer?.nickname ?? '觀眾'} 送出 ${event.gift?.name ?? '禮物'}`,
-          viewer: { nickname: event.viewer?.nickname ?? '' }
-        });
-      }
+      // 送禮動畫統一由後端 animation 規則透過 `case 'animation'` 派送，避免重複播放
       break;
     }
     case 'status':
@@ -158,26 +150,6 @@ function handle(type: string | undefined, data: unknown): void {
 
 function requestSync(): void {
   send('sync.request');
-  // 圖層需要主動取得目前佇列與設定
-  void fetch('/api/bootstrap', { credentials: 'same-origin' })
-    .then((res) => (res.ok ? res.json() : null))
-    .then((data: unknown) => {
-      const payload = data as { settings?: unknown; queue?: unknown; nowPlaying?: NowPlaying } | null;
-      if (!payload) return;
-      if (payload.settings) {
-        state.settings = payload.settings as typeof state.settings;
-        applySettings();
-      }
-      if (payload.queue) {
-        state.queue = (payload.queue as { items: typeof state.queue }).items ?? [];
-        if (kind === 'queue') renderQueue();
-      }
-      if (payload.nowPlaying) {
-        state.nowPlaying = payload.nowPlaying;
-        if (kind === 'nowplaying') renderNowPlaying();
-      }
-    })
-    .catch(() => undefined);
 }
 
 function applySettings(): void {
@@ -185,6 +157,13 @@ function applySettings(): void {
   if (!overlay) return;
   stage.className = `stage theme-${overlay.theme}`;
   stage.style.setProperty('--font-scale', String(overlay.fontScale / 100));
+  stage.hidden = overlay.enabled === false;
+  if (kind === 'queue' || kind === 'nowplaying') {
+    stage.classList.toggle('music-clear', Boolean(overlay.transparentMusic));
+    stage.style.setProperty('--music-text', overlay.musicColor ?? '');
+    stage.style.fontFamily = overlay.musicFont === 'serif' ? 'serif' : overlay.musicFont === 'mono' ? 'monospace' : '';
+    renderMusic();
+  }
 }
 
 /* ------------------------------ 動畫播放 ------------------------------ */
@@ -290,8 +269,6 @@ function playAnimation(animation: AnimationPayload): void {
   }
 
   // 每個動畫各自計時，避免同時多個動畫時「只有最後一個被收掉」留下殘影
-  const existing = animationTimers.get(animation.id);
-  if (existing) clearTimeout(existing);
   animationTimers.set(
     animation.id,
     setTimeout(() => {
@@ -324,7 +301,7 @@ function builtinVisual(name: string): HTMLElement {
       );
       break;
     case 'gift-burst':
-      stage.appendChild(sparkles());
+      wrap.appendChild(sparkles());
       wrap.appendChild(svg(`<svg viewBox="0 0 200 200" class="glyph"><rect x="40" y="80" width="120" height="100" rx="12" fill="#ff5f7a"/><rect x="30" y="60" width="140" height="30" rx="10" fill="#ff8ba0"/><rect x="92" y="60" width="16" height="120" fill="#ffd166"/><path d="M100 60 C70 60 60 30 85 26 C100 24 100 50 100 60 C100 50 100 24 115 26 C140 30 130 60 100 60" fill="#ffd166"/></svg>`));
       break;
     case 'heart-float':
@@ -334,7 +311,7 @@ function builtinVisual(name: string): HTMLElement {
       wrap.appendChild(svg(`<svg viewBox="0 0 200 200" class="glyph"><circle cx="100" cy="100" r="70" fill="none" stroke="#25e0b0" stroke-width="6" opacity="0.5"/><circle cx="100" cy="100" r="46" fill="none" stroke="#25e0b0" stroke-width="6" opacity="0.75"/><path d="M70 100 L130 70 L115 130 L100 108 Z" fill="#25e0b0"/></svg>`));
       break;
     case 'star-shower':
-      stage.appendChild(sparkles());
+      wrap.appendChild(sparkles());
       wrap.appendChild(svg(`<svg viewBox="0 0 200 200" class="glyph"><path d="M100 20 L120 78 L182 78 L132 116 L150 176 L100 140 L50 176 L68 116 L18 78 L80 78 Z" fill="#ffb648"/></svg>`));
       break;
     case 'thumb-pop':
@@ -342,7 +319,7 @@ function builtinVisual(name: string): HTMLElement {
       break;
     default:
       wrap.appendChild(svg(`<svg viewBox="0 0 200 200" class="glyph"><circle cx="100" cy="100" r="66" fill="none" stroke="#8babff" stroke-width="8" opacity="0.9"/><circle cx="100" cy="100" r="46" fill="none" stroke="#25e0b0" stroke-width="6" opacity="0.7"/><circle cx="100" cy="100" r="18" fill="#eef4ff"/></svg>`));
-      stage.appendChild(sparkles());
+      wrap.appendChild(sparkles());
   }
   return wrap;
 }
@@ -363,6 +340,11 @@ function sparkles(): HTMLElement {
 
 /* ------------------------------ 各圖層畫面 ------------------------------ */
 
+function renderMusic(): void {
+  if (kind === 'queue') renderQueue();
+  else renderNowPlaying();
+}
+
 function renderNowPlaying(): void {
   const data = state.nowPlaying;
   stage.replaceChildren();
@@ -379,7 +361,7 @@ function renderNowPlaying(): void {
 
   const meta = document.createElement('div');
   meta.className = 'np-meta';
-  meta.textContent = data.item.requestedBy ? `${data.item.requestedBy.nickname} 點播` : data.item.channelTitle || 'YouTube';
+  meta.textContent = [data.item.channelTitle, data.item.requestedBy && `${data.item.requestedBy.nickname} 點播`].filter(Boolean).join(' · ');
 
   const bar = document.createElement('div');
   bar.className = 'np-bar';
@@ -388,7 +370,31 @@ function renderNowPlaying(): void {
   fill.style.width = `${Math.min(100, (data.positionSec / Math.max(1, data.durationSec)) * 100)}%`;
   bar.appendChild(fill);
 
+  if (data.item.thumbnailUrl?.startsWith('https://')) {
+    const cover = document.createElement('img');
+    cover.className = 'music-cover';
+    cover.alt = '';
+    cover.referrerPolicy = 'no-referrer';
+    cover.src = data.item.thumbnailUrl;
+    card.appendChild(cover);
+  }
   card.append(title, meta, bar);
+  if (data.lyric) {
+    const lyric = document.createElement('p');
+    lyric.className = 'music-lyric';
+    lyric.textContent = data.lyric;
+    card.appendChild(lyric);
+  }
+  const upcoming = state.queue.slice(0, state.settings?.overlays?.[kind]?.queueCount ?? 3);
+  if (upcoming.length) {
+    const list = document.createElement('ol');
+    for (const item of upcoming) {
+      const row = document.createElement('li');
+      row.textContent = item.title;
+      list.appendChild(row);
+    }
+    card.appendChild(list);
+  }
   stage.appendChild(card);
 }
 
@@ -404,7 +410,7 @@ function renderQueue(): void {
   if (state.queue.length === 0) {
     list.appendChild(emptyHint('目前沒有待播歌曲'));
   } else {
-    state.queue.slice(0, 6).forEach((item, index) => {
+    state.queue.slice(0, state.settings?.overlays?.[kind]?.queueCount ?? 6).forEach((item, index) => {
       const row = document.createElement('div');
       row.className = 'queue-row';
       const no = document.createElement('span');

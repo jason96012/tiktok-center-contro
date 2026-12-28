@@ -1,4 +1,7 @@
-import { app, BrowserWindow, Tray, Menu, nativeImage, dialog, shell, safeStorage, ipcMain, screen } from 'electron';
+import { pearManager } from './services/pear-manager.js';
+import { parse as parseYaml } from 'yaml';
+import { updater } from './services/updater.js';
+import { app, BrowserWindow, Tray, Menu, nativeImage, dialog, shell, safeStorage, net, ipcMain, screen } from 'electron';
 import type { IpcMainInvokeEvent } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -22,6 +25,7 @@ import type { ServerHandle } from './services/server.js';
 
 let mainWindow: BrowserWindow | null = null;
 let audioWindow: BrowserWindow | null = null;
+let youtubeFallbackWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let server: ServerHandle | null = null;
 let appUrl = '';
@@ -162,6 +166,48 @@ function createAudioWindow(): void {
   window.setMenuBarVisibility(false);
 }
 
+/**
+ * 程式內建 YouTube 官方網頁播放備援視窗（合規處理 Error 101 / 150）。
+ * 保持 sandbox / contextIsolation / webSecurity 開啟，不下載、不繞過任何限制。
+ */
+function openYouTubeFallbackWindow(videoId: string, title: string): void {
+  if (!/^[A-Za-z0-9_-]{11}$/.test(videoId)) return;
+  const watchUrl = `https://www.youtube.com/watch?v=${videoId}`;
+  if (!youtubeFallbackWindow || youtubeFallbackWindow.isDestroyed()) {
+    youtubeFallbackWindow = new BrowserWindow({
+      width: 854,
+      height: 520,
+      minWidth: 420,
+      minHeight: 300,
+      backgroundColor: '#0f0f0f',
+      title: `YouTube 官方播放器 - ${title}`,
+      autoHideMenuBar: true,
+      webPreferences: {
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        webSecurity: true
+      }
+    });
+    youtubeFallbackWindow.webContents.setWindowOpenHandler(({ url }) => {
+      if (/^https?:\/\//.test(url)) void shell.openExternal(url);
+      return { action: 'deny' };
+    });
+    youtubeFallbackWindow.on('closed', () => {
+      youtubeFallbackWindow = null;
+    });
+  } else {
+    youtubeFallbackWindow.setTitle(`YouTube 官方播放器 - ${title}`);
+    youtubeFallbackWindow.show();
+  }
+  void youtubeFallbackWindow.loadURL(watchUrl);
+  logger.info('music', `已於程式內建官方視窗開啟：${watchUrl}`);
+}
+
+runtime.on('youtube.fallback', (payload: { videoId: string; title: string }) => {
+  if (!quitting) openYouTubeFallbackWindow(payload.videoId, payload.title);
+});
+
 function createTray(): void {
   const iconPath = path.join(__dirname, '..', 'web', 'icon.png');
   const image = fs.existsSync(iconPath) ? nativeImage.createFromPath(iconPath).resize({ width: 16, height: 16 }) : nativeImage.createEmpty();
@@ -195,6 +241,7 @@ function rebuildTrayMenu(): void {
       label: '結束程式',
       click: () => {
         quitting = true;
+    updater.stop();
         shutdown();
         app.quit();
       }
@@ -213,6 +260,27 @@ function showMainWindow(route?: string): void {
 async function start(): Promise<void> {
   setDataRoot(app.getPath('userData'));
 
+  updater.setLiveGuard(() => runtime.blocksUpdateRestart());
+  if (app.isPackaged && process.platform === 'win32' && !process.env.PORTABLE_EXECUTABLE_FILE) {
+    const installDir = path.dirname(process.execPath);
+    const metadata = path.join(process.resourcesPath, 'app-update.yml');
+    try {
+      const installed = fs.readdirSync(installDir).some((name) => /^Uninstall .+\.exe$/i.test(name));
+      const config = parseYaml(fs.readFileSync(metadata, 'utf8')) as { publisherName?: unknown };
+      const publisher = Array.isArray(config.publisherName) ? config.publisherName : [config.publisherName];
+      if (installed && publisher.length && publisher.every((name) => typeof name === 'string' && name.trim())) {
+        const { NsisUpdater } = await import('electron-updater');
+        updater.attachBackend(new NsisUpdater({
+          provider: 'github', owner: 'jason96012', repo: 'tiktok-center-contro', private: false
+        }));
+      }
+    } catch (error) {
+      logger.warn('updater', `無法啟用已簽章的 NSIS 更新：${String(error)}`);
+    }
+  }
+  updater.start();
+
+  pearManager.downloadFetch = (input, init) => net.fetch(input, init);
   const result = await boot({
     webRoot: resolveWebRoot(path.join(__dirname)),
     port: 17777,
@@ -273,6 +341,7 @@ if (!app.requestSingleInstanceLock()) {
 
   app.on('before-quit', () => {
     quitting = true;
+    updater.stop();
     if (audioRecoveryTimer) clearTimeout(audioRecoveryTimer);
     shutdown();
   });

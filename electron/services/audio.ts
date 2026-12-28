@@ -40,14 +40,14 @@ export class AudioRouter extends EventEmitter {
     if (!s) {
       return { master: 100, music: 70, voice: 90, effect: 80, system: 60, ducking: false, fadeMs: 450, limiter: true };
     }
-    const ducking = this.duckSources.size > 0;
+    const ducking = Boolean(s.duckEnabled) && this.duckSources.size > 0;
     const musicFactor = ducking ? Math.max(0, Math.min(100, s.duckPercent)) / 100 : 1;
     return {
       master: s.masterVolume,
-      music: Math.round(s.musicVolume * musicFactor),
-      voice: s.voiceVolume,
-      effect: s.effectVolume,
-      system: Math.round(s.effectVolume * 0.8),
+      music: s.musicEnabled === false || s.musicMuted ? 0 : Math.round(s.musicVolume * musicFactor),
+      voice: s.voiceEnabled === false || s.voiceMuted ? 0 : s.voiceVolume,
+      effect: s.effectEnabled === false || s.effectMuted ? 0 : s.effectVolume,
+      system: s.effectEnabled === false || s.effectMuted ? 0 : Math.round(s.effectVolume * 0.8),
       ducking,
       fadeMs: s.fadeMs,
       limiter: s.limiterEnabled

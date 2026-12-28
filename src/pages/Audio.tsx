@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useStore } from '../lib/store.js';
 import { apiPost } from '../lib/api.js';
 import { Button, Card, cx, Modal, PageHeader, Slider, Steps, Stat, Toggle } from '../components/ui.js';
@@ -7,6 +7,17 @@ export default function AudioPage(): JSX.Element {
   const { settings, status, patchSettings, nowPlaying } = useStore();
   const [wizardOpen, setWizardOpen] = useState(false);
   const [wizardStep, setWizardStep] = useState(0);
+  const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
+  useEffect(() => {
+    const media = navigator.mediaDevices;
+    if (!media) return;
+    const load = () => void media.enumerateDevices()
+      .then((all) => setDevices(all.filter((device) => device.kind === 'audiooutput' && device.deviceId && device.deviceId !== 'default')))
+      .catch(() => setDevices([]));
+    load();
+    media.addEventListener('devicechange', load);
+    return () => media.removeEventListener('devicechange', load);
+  }, []);
   const audio = settings?.audio;
 
   if (!audio) return <div />;
@@ -17,7 +28,7 @@ export default function AudioPage(): JSX.Element {
     <div>
       <PageHeader
         title="音訊控制中心"
-        description="分別控制音樂、語音、特效與提示音。語音或特效播放時，背景音樂會自動降低，結束後平滑恢復。"
+        description="分別調整音樂、語音與音效。開啟自動閃避後，說話或特效播放時會降低背景音樂。"
         actions={
           <div className="flex gap-2">
             <Button size="sm" onClick={() => setWizardOpen(true)}>音訊測試精靈</Button>
@@ -44,14 +55,47 @@ export default function AudioPage(): JSX.Element {
         <Card title="各頻道音量" description="四組音量互不影響，方便你平衡音樂與語音">
           <div className="space-y-4">
             <Slider label="總音量" value={audio.masterVolume} onChange={(v) => patch({ masterVolume: v })} suffix="%" hint="建議維持 100%，個別頻道再調整" />
-            <Slider label="背景音樂（YouTube）" value={audio.musicVolume} onChange={(v) => patch({ musicVolume: v })} suffix="%" />
-            <Slider label="Google 小姐語音" value={audio.voiceVolume} onChange={(v) => patch({ voiceVolume: v })} suffix="%" />
-            <Slider label="動畫／送禮音效" value={audio.effectVolume} onChange={(v) => patch({ effectVolume: v })} suffix="%" />
+            {([
+              ['music', '音樂', 'musicVolume'],
+              ['voice', '語音', 'voiceVolume'],
+              ['effect', '音效', 'effectVolume']
+            ] as const).map(([channel, label, volume]) => (
+              <div key={channel} className="space-y-2">
+                <Slider label={label} value={audio[volume]} onChange={(v) => patch({ [volume]: v })} suffix="%" />
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <Toggle label={`啟用${label}`} checked={audio[`${channel}Enabled`] !== false}
+                    onChange={(v) => patch({ [`${channel}Enabled`]: v })} />
+                  <Toggle label={`${label}靜音`} checked={Boolean(audio[`${channel}Muted`])}
+                    onChange={(v) => patch({ [`${channel}Muted`]: v })} />
+                </div>
+              </div>
+            ))}
           </div>
+        </Card>
+
+        <Card title="輸出裝置">
+          <label className="space-y-2 text-sm">
+            <span>助手音效、合成語音及本機音訊</span>
+            <select aria-label="助手音訊輸出" value={audio.outputDeviceId ?? ''}
+              onChange={(event) => patch({ outputDeviceId: event.target.value })}
+              className="block w-full rounded border border-white/10 bg-slate-900 p-2">
+              <option value="">Windows 預設輸出</option>
+              {audio.outputDeviceId && !devices.some((device) => device.deviceId === audio.outputDeviceId) &&
+                <option value={audio.outputDeviceId}>先前裝置（未偵測到）</option>}
+              {devices.map((device, index) => <option key={device.deviceId} value={device.deviceId}>{device.label || `輸出裝置 ${index + 1}`}</option>)}
+            </select>
+          </label>
+          <p className="mt-2 text-xs text-slate-400">Pear Desktop 和 Windows 系統語音走各自的輸出。需要指定裝置時，請在 Windows 音量混音程式為它們選擇輸出。</p>
         </Card>
 
         <Card title="自動閃避與保護">
           <div className="space-y-4">
+            <Toggle
+              label="啟用自動閃避背景音樂（預設關閉）"
+              description="開啟後，語音或音效播放時會自動降低背景音樂音量；關閉時三條音訊通道完全獨立"
+              checked={Boolean(audio.duckEnabled)}
+              onChange={(v) => patch({ duckEnabled: v })}
+            />
             <Slider
               label="語音播放時，音樂降到"
               value={audio.duckPercent}

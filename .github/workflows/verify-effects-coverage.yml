@@ -1,0 +1,47 @@
+name: 驗證特效回歸與測試覆蓋率
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches:
+      - development/1.0.5
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 取得原始碼
+        uses: actions/checkout@v4
+
+      - name: 安裝 Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: 安裝依賴
+        run: npm ci
+
+      - name: 安裝 Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: 建置程式與測試套件
+        run: npm run build && node scripts/build-tests.mjs
+
+      - name: 執行單元與整合測試（含覆蓋率）
+        run: node --experimental-test-coverage --test tests/unit.test.mjs tests/integration.test.mjs
+
+      - name: 執行 Playwright Chromium 特效回歸測試
+        run: node --test tests/effects-regression.test.mjs
+
+      - name: 上傳失敗診斷產物
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: effects-diagnostics
+          path: reports/effects-diagnostics
+          if-no-files-found: ignore
+          retention-days: 14

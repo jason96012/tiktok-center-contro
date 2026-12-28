@@ -3,6 +3,7 @@ import { queueFile } from './paths.js';
 import { readJson, writeJsonAtomic } from './store.js';
 import { logger } from './logger.js';
 import { containsProfanity, sanitizeUniqueId } from '../../shared/sanitize.js';
+import type { QueuePolicy } from '../../shared/song-permissions.js';
 import type { QueueItem, Song } from '../../shared/types.js';
 
 /**
@@ -11,6 +12,8 @@ import type { QueueItem, Song } from '../../shared/types.js';
  */
 
 export interface QueueRules {
+  policy?: QueuePolicy;
+  giftPriority?: boolean;
   autoApprove: boolean;
   vipPriority: boolean;
   maxPerUser: number;
@@ -40,6 +43,7 @@ interface PersistShape {
   items: QueueItem[];
   currentId: string | null;
   savedAt: number;
+  history?: QueueItem[];
 }
 
 const MAX_ITEMS = 200;
@@ -48,6 +52,7 @@ export class SongQueue extends EventEmitter {
   private items: QueueItem[] = [];
   private currentId: string | null = null;
   private lastAddAt = new Map<string, number>();
+  private lastViewerAddAt = 0;
   private history: QueueItem[] = [];
   private loaded = false;
 
@@ -59,7 +64,13 @@ export class SongQueue extends EventEmitter {
       () => ({ items: [], currentId: null, savedAt: Date.now() }),
       (v) => typeof v === 'object' && v !== null && Array.isArray((v as PersistShape).items)
     );
-    this.items = (result.value.items ?? []).filter((i) => i && typeof i.videoId === 'string').slice(0, MAX_ITEMS);
+    const stored = result.value.items.filter((item) => item && typeof item.videoId === 'string');
+    const finished = new Set(['played', 'failed', 'skipped', 'rejected']);
+    this.items = stored.filter((item) => !finished.has(item.status)).slice(0, MAX_ITEMS);
+    const history = Array.isArray(result.value.history) ? result.value.history : [];
+    this.history = [...new Map([...history, ...stored.filter((item) => finished.has(item.status))]
+      .filter((item) => item && typeof item.id === 'string' && finished.has(item.status))
+      .map((item) => [item.id, item])).values()].slice(-100);
     this.currentId = result.value.currentId ?? null;
     // 上次關閉時正在播放的歌，下次啟動重新排回佇列最前面
     const current = this.items.find((i) => i.id === this.currentId);
@@ -74,7 +85,8 @@ export class SongQueue extends EventEmitter {
     writeJsonAtomic(queueFile(), {
       items: this.items,
       currentId: this.currentId,
-      savedAt: Date.now()
+      savedAt: Date.now(),
+      history: this.history
     } satisfies PersistShape);
     this.emit('changed', this.snapshot());
   }
@@ -98,6 +110,12 @@ export class SongQueue extends EventEmitter {
     this.load();
     const requester = song.requestedBy;
     const uniqueId = requester ? sanitizeUniqueId(requester.uniqueId) : '';
+    const policy = uniqueId ? rules.policy : undefined;
+    const isVip = Boolean(requester && (requester.isVip || rules.isVip(uniqueId)));
+    const exempt = isVip && policy?.vipExemptLimits === true;
+    const now = Date.now();
+    const limits = [rules.maxPerUser, policy?.maxPerUser ?? 0].filter((limit) => limit > 0);
+    const maxPerUser = limits.length ? Math.min(...limits) : 0;
 
     if (uniqueId && rules.isBlacklisted(uniqueId)) {
       return { ok: false, reason: '你目前在黑名單中，無法點歌', code: 'BLACKLISTED' };
@@ -111,71 +129,95 @@ export class SongQueue extends EventEmitter {
       return { ok: false, reason: '這首歌的名稱含有不適合的詞語', code: 'KEYWORD_BLOCKED' };
     }
 
-    if (rules.duplicateFilter && this.items.some((i) => (song.assetId ? i.assetId === song.assetId : !i.assetId && i.videoId === song.videoId) && ['pending_approval', 'queued', 'loading', 'playing'].includes(i.status))) {
+    if (policy && (policy.blockedVideoIds.includes(song.videoId)
+      || containsProfanity(song.title, policy.blockedTitles) || containsProfanity(song.channelTitle, policy.blockedArtists))) {
+      return { ok: false, reason: '這首歌已列入點歌封鎖規則', code: 'KEYWORD_BLOCKED' };
+    }
+
+    if ((rules.duplicateFilter || policy?.duplicateLimit) && this.items.some((i) => (song.assetId ? i.assetId === song.assetId : !i.assetId && i.videoId === song.videoId) && ['pending_approval', 'queued', 'loading', 'playing'].includes(i.status))) {
       return { ok: false, reason: '這首歌已經在歌單裡了', code: 'DUPLICATE' };
     }
 
-    if (uniqueId && rules.cooldownSec > 0) {
+    if (policy && (policy.globalCooldownSec ?? 0) * 1000 > now - this.lastViewerAddAt) {
+      return { ok: false, reason: '直播間點歌冷卻中，請稍後再試', code: 'COOLDOWN' };
+    }
+
+    const cooldownSec = Math.max(rules.cooldownSec, policy?.userCooldownSec ?? 0);
+    if (uniqueId && !exempt && cooldownSec > 0) {
       const last = this.lastAddAt.get(uniqueId) ?? 0;
-      const waitSec = Math.ceil((rules.cooldownSec * 1000 - (Date.now() - last)) / 1000);
+      const waitSec = Math.ceil((cooldownSec * 1000 - (now - last)) / 1000);
       if (waitSec > 0) {
         return { ok: false, reason: `請等 ${waitSec} 秒後再點歌`, code: 'COOLDOWN' };
       }
     }
 
-    if (uniqueId && rules.maxPerUser > 0) {
+    if (uniqueId && !exempt && maxPerUser > 0) {
       const mine = this.items.filter(
         (i) => i.requestedBy?.uniqueId === uniqueId && (i.status === 'queued' || i.status === 'pending_approval')
       ).length;
-      if (mine >= rules.maxPerUser) {
-        return { ok: false, reason: `每人最多點 ${rules.maxPerUser} 首，你已經點滿了`, code: 'LIMIT_REACHED' };
+      if (mine >= maxPerUser) {
+        return { ok: false, reason: `每人最多點 ${maxPerUser} 首，你已經點滿了`, code: 'LIMIT_REACHED' };
       }
     }
 
-    if (rules.maxDurationSec > 0 && song.durationSec > rules.maxDurationSec) {
+    if (policy && song.durationSec > 0 && song.durationSec < policy.minDurationSec) {
+      return { ok: false, reason: '歌曲短於直播間點歌長度下限', code: 'INVALID' };
+    }
+    const durationLimits = [rules.maxDurationSec, policy?.maxDurationSec ?? 0].filter((limit) => limit > 0);
+    const maxDuration = durationLimits.length ? Math.min(...durationLimits) : 0;
+    if (maxDuration > 0 && song.durationSec > maxDuration) {
       return {
         ok: false,
-        reason: `歌曲長度超過 ${Math.round(rules.maxDurationSec / 60)} 分鐘限制`,
+        reason: `歌曲長度超過 ${Math.round(maxDuration / 60)} 分鐘限制`,
         code: 'TOO_LONG'
       };
     }
 
-    if (this.items.length >= MAX_ITEMS) {
+    if (this.items.length >= Math.min(MAX_ITEMS, policy?.globalMax || MAX_ITEMS)) {
       return { ok: false, reason: '歌單已滿，請稍後再點', code: 'INVALID' };
     }
 
-    const isVip = requester ? rules.isVip(sanitizeUniqueId(requester.uniqueId)) : false;
+    const autoApprove = rules.autoApprove && !policy?.requireApproval;
+    const vipPriority = isVip && rules.vipPriority && (!policy || policy.mode === 'vip_first');
+    const giftPriority = policy?.mode === 'gift_first' && rules.giftPriority;
     const item: QueueItem = {
       ...song,
-      id: `q-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
-      status: rules.autoApprove ? 'queued' : 'pending_approval',
-      priority: isVip && rules.vipPriority ? 100 : 0,
-      requestedBy: requester
+      id: `q-${now.toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
+      status: autoApprove ? 'queued' : 'pending_approval',
+      priority: vipPriority || giftPriority ? 100 : 0,
+      requestedBy: requester ? { ...requester, isVip } : undefined
     };
 
-    this.items.push(item);
-    if (uniqueId) this.lastAddAt.set(uniqueId, Date.now());
-    this.sortQueue();
+    if (policy?.mode === 'fair_round_robin') {
+      const eligible = this.items.filter((entry) => entry.id !== this.currentId && entry.status === item.status);
+      const round = eligible.filter((entry) => entry.requestedBy?.uniqueId === uniqueId).length;
+      const counts = new Map<string, number>();
+      const before = eligible.find((entry) => {
+        if (entry.priority > 100 || !entry.requestedBy) return false;
+        const id = entry.requestedBy.uniqueId;
+        const count = (counts.get(id) ?? 0) + 1;
+        counts.set(id, count);
+        return count > round + 1;
+      });
+      this.items.splice(before ? this.items.indexOf(before) : this.items.length, 0, item);
+    } else {
+      const before = item.priority > 0 ? this.items.findIndex((entry) => entry.id !== this.currentId && entry.priority < item.priority) : -1;
+      this.items.splice(before >= 0 ? before : this.items.length, 0, item);
+    }
+    if (uniqueId) {
+      this.lastViewerAddAt = now;
+      this.lastAddAt.set(uniqueId, now);
+    }
     this.persist();
 
     return {
       ok: true,
       item,
-      needsApproval: !rules.autoApprove,
-      message: rules.autoApprove
+      needsApproval: !autoApprove,
+      message: autoApprove
         ? `已加入歌單：${song.title}`
         : `已送出點歌，等待主播審核：${song.title}`
     };
-  }
-
-  /** VIP 優先、先點先播 */
-  private sortQueue(): void {
-    this.items.sort((a, b) => {
-      if (a.id === this.currentId && b.id !== this.currentId) return -1;
-      if (b.id === this.currentId && a.id !== this.currentId) return 1;
-      if (a.priority !== b.priority) return b.priority - a.priority;
-      return a.addedAt - b.addedAt;
-    });
   }
 
   approve(id: string): boolean {
@@ -183,7 +225,6 @@ export class SongQueue extends EventEmitter {
     const item = this.items.find((i) => i.id === id);
     if (!item) return false;
     item.status = 'queued';
-    this.sortQueue();
     this.persist();
     return true;
   }
@@ -213,7 +254,6 @@ export class SongQueue extends EventEmitter {
     }
     next.status = 'loading';
     this.currentId = next.id;
-    this.sortQueue();
     this.persist();
     return next;
   }
@@ -240,6 +280,30 @@ export class SongQueue extends EventEmitter {
     return this.items.find((i) => i.id === this.currentId) ?? null;
   }
 
+  requeueCurrent(): void {
+    const current = this.current();
+    if (!current) return;
+    current.status = 'queued';
+    this.currentId = null;
+    this.items = [current, ...this.items.filter((item) => item.id !== current.id)];
+    this.persist();
+  }
+
+  enqueuePrevious(allowRemote: boolean): boolean {
+    const current = this.current();
+    const previous = this.history.slice().reverse().find((item) =>
+      (item.status === 'played' || item.status === 'skipped') && (allowRemote || item.assetId) &&
+      (item.assetId ? item.assetId !== current?.assetId : item.videoId !== current?.videoId));
+    if (!previous || this.items.length >= MAX_ITEMS) return false;
+    if (current) current.status = 'queued';
+    this.currentId = null;
+    this.items = [{
+      ...previous, id: `q-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`, status: 'queued', playedAt: undefined, failReason: undefined
+    }, ...this.items];
+    this.persist();
+    return true;
+  }
+
   markFinished(status: 'played' | 'failed' | 'skipped', failReason?: string): void {
     this.load();
     const current = this.items.find((i) => i.id === this.currentId);
@@ -249,8 +313,7 @@ export class SongQueue extends EventEmitter {
       if (failReason) current.failReason = failReason;
       this.history.push({ ...current });
       if (this.history.length > 100) this.history.shift();
-      this.items = this.items.filter((i) => i.id !== current.id || status === 'failed');
-      if (status !== 'failed') this.items = this.items.filter((i) => i.id !== current.id);
+      this.items = this.items.filter((i) => i.id !== current.id);
     }
     this.currentId = null;
     this.persist();
@@ -278,6 +341,14 @@ export class SongQueue extends EventEmitter {
     this.items[target] = a;
     this.persist();
     return true;
+  }
+
+  playNext(id: string): boolean {
+    this.load();
+    const item = this.items.find((candidate) => candidate.id === id && candidate.status === 'queued');
+    if (!item) return false;
+    item.priority = Math.max(100, ...this.items.map((candidate) => candidate.priority)) + 1;
+    return this.reorder(this.currentId ? [this.currentId, id] : [id]);
   }
 
   /** 手動排序（圖形化拖曳） */

@@ -14,7 +14,7 @@ const STEPS = [
   '檢查直播狀態',
   '選擇直播軟體',
   '設定直播圖層',
-  'YouTube 點歌',
+  '直播點歌',
   '選擇語音',
   '測試效果',
   '完成'
@@ -29,8 +29,6 @@ export default function WizardPage(): JSX.Element {
     message: ''
   });
   const [studio, setStudio] = useState<'obs' | 'studio'>('obs');
-  const [apiKey, setApiKey] = useState('');
-  const [keyStatus, setKeyStatus] = useState('');
   const [voiceId, setVoiceId] = useState(settings?.tts.voiceId ?? 'webspeech');
 
   const progress = useMemo(() => Math.round(((step + 1) / STEPS.length) * 100), [step]);
@@ -58,16 +56,6 @@ export default function WizardPage(): JSX.Element {
         state: 'warn',
         message: '目前無法向 TikTok 確認（可能是網路或 TikTok 暫時限制）。你可以先用「模擬直播模式」完成設定。'
       });
-    }
-  };
-
-  const testKey = async (): Promise<void> => {
-    setKeyStatus('正在向 Google 測試金鑰…');
-    const result = await apiPost<{ ok: boolean; message: string }>('/api/youtube/test-key', { key: apiKey });
-    setKeyStatus(result.ok ? '金鑰可用，關鍵字點歌已啟用' : result.message);
-    if (result.ok) {
-      toast({ kind: 'ok', title: 'YouTube 金鑰設定成功' });
-      await init();
     }
   };
 
@@ -249,38 +237,17 @@ export default function WizardPage(): JSX.Element {
 
           {step === 4 && (
             <div className="space-y-4">
-              <StepTitle n={5} title="設定 YouTube 點歌" />
-              <p className="text-[13.5px] leading-relaxed text-slate-400">
-                有金鑰才能用「點歌 晴天」這種方式搜尋。沒有金鑰也可以，觀眾貼上 YouTube 網址一樣能點歌。
+              <StepTitle n={5} title="設定直播點歌" />
+              <p className="text-[13.5px] leading-relaxed text-slate-300">
+                Windows 版會自動安裝並啟動 Pear Desktop。連線完成後，觀眾輸入「點歌 歌名」即可免金鑰搜尋。
               </p>
-              <div className="rounded-xl border border-white/[0.07] bg-white/[0.03] p-4">
-                <p className="text-[12.5px] font-semibold text-slate-200">取得免費金鑰（約 3 分鐘）</p>
-                <Steps
-                  steps={[
-                    '到 Google Cloud Console 建立一個專案（免費）',
-                    '在「API 和服務 → 程式庫」搜尋「YouTube Data API v3」並啟用',
-                    '到「憑證 → 建立憑證 → API 金鑰」，複製產生的一串英數字',
-                    '貼到下面欄位後按「測試金鑰」'
-                  ]}
-                />
-                <Button
-                  className="mt-3"
-                  onClick={() => void window.tla?.openExternal('https://console.cloud.google.com/apis/library/youtube.googleapis.com')}
-                >
-                  開啟 Google Cloud 網頁
-                </Button>
-              </div>
-              <TextInput label="YouTube API 金鑰（選填）" value={apiKey} onChange={setApiKey} placeholder="AIza..." monospace />
-              <div className="flex flex-wrap items-center gap-2">
-                <Button variant="primary" onClick={() => void testKey()} disabled={!apiKey.trim()}>
-                  測試金鑰
-                </Button>
-                <Button onClick={() => setStep(5)}>先跳過，用貼網址點歌</Button>
-              </div>
-              {keyStatus && <p className="text-[12.5px] text-slate-400">{keyStatus}</p>}
-              <p className="text-[11.5px] leading-relaxed text-slate-500">
-                提醒：直播中播放音樂涉及公開播送授權，請自行確認使用的音樂符合平台與著作權規範。
-                本程式只使用 YouTube 官方播放器，不會繞過廣告或任何存取限制。
+              <Steps steps={[
+                '繼續完成設定，打開「音樂播放器」查看下載與連線進度',
+                '顯示已連線後，搜尋歌名或歌手並試加到佇列',
+                '需要重試時，使用「一鍵修復播放器」'
+              ]} />
+              <p className="text-[12px] leading-relaxed text-slate-400">
+                直播請使用你有權公開播放的歌曲。已上傳的本機音訊也能加入佇列。
               </p>
             </div>
           )}
@@ -368,7 +335,7 @@ export default function WizardPage(): JSX.Element {
                 <ul className="mt-2 space-y-1 text-[12.5px] text-slate-300">
                   <li>· TikTok 帳號：{username || '（尚未填寫，可稍後補上）'}</li>
                   <li>· 直播軟體：{studio === 'obs' ? 'OBS Studio（可自動設定）' : 'TikTok LIVE Studio（手動貼上圖層）'}</li>
-                  <li>· YouTube 點歌：{apiKey ? '已啟用關鍵字搜尋' : '貼網址點歌模式'}</li>
+                  <li>· 點歌：Pear Desktop 連線後即可免金鑰搜尋</li>
                   <li>· 語音：{voices.find((v) => v.id === voiceId)?.label}</li>
                 </ul>
               </div>

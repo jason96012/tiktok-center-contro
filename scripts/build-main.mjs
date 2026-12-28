@@ -15,7 +15,7 @@ const shared = {
   sourcemap: false,
   minify: false,
   logLevel: 'info',
-  external: ['electron', 'ws', 'obs-websocket-js', 'tiktok-live-connector']
+  external: ['electron', 'original-fs', 'electron-updater', 'ws', 'obs-websocket-js', 'tiktok-live-connector']
 };
 
 rmSync('dist/main', { recursive: true, force: true });

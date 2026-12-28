@@ -93,9 +93,15 @@ class SettingsService extends EventEmitter {
     if (!engines.includes(s.tts.engine)) s.tts.engine = 'edge';
 
     // 音訊
+    for (const key of ['musicEnabled', 'voiceEnabled', 'effectEnabled'] as const) s.audio[key] = s.audio[key] !== false;
+    for (const key of ['musicMuted', 'voiceMuted', 'effectMuted'] as const) s.audio[key] = s.audio[key] === true;
     for (const key of ['masterVolume', 'musicVolume', 'voiceVolume', 'effectVolume', 'duckPercent'] as const) {
       s.audio[key] = clamp(s.audio[key], 0, 100, d.audio[key]);
     }
+    s.youtube.fallbackAssetIds = Array.isArray(s.youtube.fallbackAssetIds)
+      ? [...new Set(s.youtube.fallbackAssetIds.filter((id) => typeof id === 'string' && /^[\w.-]{1,100}$/.test(id)))].slice(0, 50)
+      : [];
+    s.audio.outputDeviceId = sanitizeText(s.audio.outputDeviceId, 256);
     s.audio.fadeMs = clamp(s.audio.fadeMs, 0, 3000, 450);
 
     // OBS
@@ -113,6 +119,9 @@ class SettingsService extends EventEmitter {
       o.h = clamp(o.h, 60, 3840, d.overlays[kind].h);
       o.fontScale = clamp(o.fontScale, 50, 200, 100);
       if (!['dark', 'light', 'neon'].includes(o.theme)) o.theme = 'dark';
+      o.musicColor = typeof o.musicColor === 'string' && /^#[\da-f]{6}$/i.test(o.musicColor) ? o.musicColor : undefined;
+      if (!['sans', 'serif', 'mono'].includes(o.musicFont ?? '')) o.musicFont = undefined;
+      if (typeof o.queueCount === 'number') o.queueCount = clamp(o.queueCount, 0, 15, 6);
       s.overlays[kind] = o;
     }
 

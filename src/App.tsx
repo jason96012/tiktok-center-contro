@@ -6,12 +6,14 @@ import HomePage from './pages/Home.js';
 import EventsPage from './pages/Events.js';
 import PlayerPage from './pages/Player.js';
 import QueuePage from './pages/Queue.js';
+import SongPermissionsPage from './pages/SongPermissions.js';
 import VoicePage from './pages/Voice.js';
 import EffectsPage from './pages/Effects.js';
 import AudiencePage from './pages/Audience.js';
 import OverlaysPage from './pages/Overlays.js';
 import AudioPage from './pages/Audio.js';
 import SettingsPage from './pages/Settings.js';
+import UpdatesPage from './pages/Updates.js';
 import DiagnosticsPage from './pages/Diagnostics.js';
 import TestCenterPage from './pages/TestCenter.js';
 import HelpPage from './pages/Help.js';
@@ -29,14 +31,16 @@ interface NavItem {
 const NAV: NavItem[] = [
   { key: 'home', label: '首頁控制台', icon: '◎', description: '開播、狀態總覽', group: '主要' },
   { key: 'events', label: '即時直播事件', icon: '≡', description: '進場、留言、送禮即時動態', group: '主要' },
-  { key: 'player', label: 'YouTube 播放器', icon: '▶', description: '播放、暫停、音量', group: '功能' },
+  { key: 'player', label: '音樂播放器', icon: '▶', description: '播放、暫停、音量', group: '功能' },
   { key: 'queue', label: '點歌佇列', icon: '☰', description: '審核、排序、優先點歌', group: '功能' },
+  { key: 'songPermissions', label: '點歌權限與規則', icon: '🛡', description: '身分矩陣、指令、送禮解鎖', group: '功能' },
   { key: 'voice', label: '語音朗讀', icon: '⚑', description: 'Google 小姐語音與句型', group: '功能' },
   { key: 'effects', label: '動畫特效管理', icon: '✦', description: '進場動畫、送禮特效', group: '功能' },
   { key: 'audience', label: 'VIP 與名單', icon: '★', description: 'VIP、管理員、黑名單', group: '功能' },
   { key: 'overlays', label: '直播圖層管理', icon: '▤', description: 'OBS / LIVE Studio 圖層', group: '功能' },
   { key: 'audio', label: '音訊控制中心', icon: '♬', description: '音量、閃避、測試精靈', group: '功能' },
   { key: 'settings', label: '系統設定', icon: '⚙', description: '帳號、金鑰、外觀', group: '系統' },
+  { key: 'updates', label: '軟體更新', icon: '↻', description: '版本檢查、更新通道', group: '系統' },
   { key: 'selftest', label: '測試中心', icon: '✓', description: '一鍵測試全部功能', group: '系統', advanced: false },
   { key: 'diagnostics', label: '診斷與修復', icon: '⛑', description: '一鍵檢查與修復', group: '系統', advanced: true },
   { key: 'help', label: '使用說明', icon: '?', description: '圖文教學與常見問題', group: '系統' }
@@ -47,12 +51,14 @@ const PAGES: Record<string, React.ComponentType> = {
   events: EventsPage,
   player: PlayerPage,
   queue: QueuePage,
+  songPermissions: SongPermissionsPage,
   voice: VoicePage,
   effects: EffectsPage,
   audience: AudiencePage,
   overlays: OverlaysPage,
   audio: AudioPage,
   settings: SettingsPage,
+  updates: UpdatesPage,
   selftest: TestCenterPage,
   diagnostics: DiagnosticsPage,
   help: HelpPage

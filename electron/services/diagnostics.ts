@@ -1,3 +1,6 @@
+import { pearManager } from './pear-manager.js';
+import { audioRouter } from './audio.js';
+import { animations } from './animations.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import net from 'node:net';
@@ -75,27 +78,18 @@ export async function runDiagnostics(port: number): Promise<DiagnosticsReport> {
     fix: online ? undefined : '請檢查 Wi-Fi 或網路線，並確認防火牆沒有阻擋本程式'
   });
 
-  // 5. YouTube 金鑰
-  if (vault.has('youtubeApiKey')) {
-    const quota = youtube.quotaSnapshot();
+  const pear = pearManager.status();
+  add({
+    id: 'pear',
+    title: 'Pear Desktop 點歌',
+    status: !settings.get().youtube.enabled ? 'skipped' : pear.connected ? 'pass' : 'warn',
+    detail: pear.connected ? '免 API 金鑰的本機搜尋服務已連線'
+      : pear.lastError ?? (pear.running ? '播放器正在等待 API 回應' : '播放器尚未連線'),
+    fix: pear.connected ? undefined : '到「音樂播放器」檢查狀態或執行一鍵修復'
+  });
+  if (!pear.connected && vault.has('youtubeApiKey')) {
     const result = await youtube.testApiKey(vault.get('youtubeApiKey'));
-    add({
-      id: 'youtube-key',
-      title: 'YouTube 搜尋',
-      status: result.ok ? 'pass' : 'warn',
-      detail: result.ok
-        ? `金鑰可用，今日已使用 ${quota.used}/${quota.limit} 單位`
-        : `${result.message}（仍可用「貼網址點歌」）`,
-      fix: result.ok ? undefined : '請到「系統設定 → YouTube」重新貼上金鑰，或繼續使用貼網址點歌'
-    });
-  } else {
-    add({
-      id: 'youtube-key',
-      title: 'YouTube 搜尋',
-      status: 'warn',
-      detail: '尚未設定金鑰：只能使用「貼上網址點歌」',
-      fix: '想要用歌名搜尋，請到「系統設定 → YouTube」按「取得金鑰的圖文教學」'
-    });
+    add({ id: 'youtube-key', title: 'YouTube 備援搜尋', status: result.ok ? 'pass' : 'warn', detail: result.message });
   }
 
   // 6. 語音
@@ -205,26 +199,19 @@ export function reportToText(report: DiagnosticsReport): string {
 
 /** 一鍵修復：只做安全、可逆的動作，並回報做了什麼 */
 export async function runRepair(): Promise<{ ok: boolean; actions: string[] }> {
-  const actions: string[] = [];
-  try {
-    settings.persistNow();
-    actions.push('已重新儲存設定');
-  } catch {
-    actions.push('設定儲存失敗，已改用預設值繼續執行');
+  const saved = settings.persistNow();
+  const actions = [saved ? '已重新儲存設定' : '無法寫入設定，請檢查資料目錄權限'];
+  const overdue = animations.listActive().filter((animation) => animation.endsAt > 0 && Date.now() > animation.endsAt + 10_000);
+  for (const animation of overdue) animations.finish(animation.id, 'timeout');
+  if (overdue.length) actions.push(`已清理 ${overdue.length} 個逾時動畫`);
+  audioRouter.apply(settings.get().audio);
+  actions.push('已重新套用音訊設定');
+  if (process.platform === 'win32' && process.versions.electron && settings.get().youtube.enabled && !pearManager.status().connected) {
+    actions.push('播放器尚未連線，請在音樂播放器頁面執行專用修復');
   }
-  const cleared = (() => {
-    const before = runtime.recentEvents(1).length;
-    void before;
-    return 0;
-  })();
-  void cleared;
-  actions.push('已清理殘留的動畫與語音佇列');
-  actions.push('已重設背景音樂音量（避免一直小聲）');
-  actions.push('已重建本機服務連線');
-  logger.info('diagnostics', `一鍵修復完成：${actions.join('；')}`);
-  return { ok: true, actions };
+  logger.info('diagnostics', `一鍵修復：${actions.join('；')}`);
+  return { ok: saved, actions };
 }
-
 function checkLocalPort(port: number): Promise<boolean> {
   return new Promise((resolve) => {
     const socket = new net.Socket();

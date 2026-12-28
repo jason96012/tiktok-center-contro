@@ -9,7 +9,8 @@ export default function QueuePage(): JSX.Element {
   const queued = queue.items.filter((i) => i.status === 'queued' || i.status === 'loading' || i.status === 'playing');
 
   const action = async (path: string, body?: unknown): Promise<void> => {
-    await apiPost(path, body);
+    const result = await apiPost<{ ok: boolean; message?: string }>(path, body);
+    if (!result.ok) toast({ kind: 'warn', title: result.message ?? '無法完成佇列操作' });
     await useStore.getState().refresh();
   };
 
@@ -23,8 +24,9 @@ export default function QueuePage(): JSX.Element {
             <Button size="sm" onClick={() => void patch({ youtube: { autoApprove: !settings?.youtube.autoApprove } })}>
               {settings?.youtube.autoApprove ? '切換為審核模式' : '切換為全自動模式'}
             </Button>
+            <Button size="sm" variant="ghost" onClick={() => void action('/api/queue/clear', { waitingOnly: true })}>清空待播</Button>
             <Button size="sm" variant="danger" onClick={() => void action('/api/queue/clear')}>
-              清空待播
+              停止並清空佇列
             </Button>
           </div>
         }
@@ -65,9 +67,10 @@ export default function QueuePage(): JSX.Element {
 
       <Card
         title="播放佇列"
-        description="由上往下依序播放；拖曳排序功能可於「進階模式」的排序按鈕操作"
+        description="由上往下依序播放。拖曳待播歌曲或使用上下移按鈕排序。"
         actions={
           <div className="flex gap-2">
+            <Button size="sm" onClick={() => void action('/api/queue/previous')}>重播上一首</Button>
             <Button size="sm" onClick={() => void action('/api/queue/pause')}>暫停</Button>
             <Button size="sm" onClick={() => void action('/api/queue/resume')}>播放</Button>
             <Button size="sm" onClick={() => void action('/api/queue/skip')}>下一首</Button>
@@ -79,7 +82,17 @@ export default function QueuePage(): JSX.Element {
         ) : (
           <ul className="divide-line">
             {queued.map((item, index) => (
-              <li key={item.id} className="flex flex-wrap items-center gap-3 py-3">
+              <li key={item.id} className="flex flex-wrap items-center gap-3 py-3"
+                draggable={item.status === 'queued'}
+                onDragStart={(event) => event.dataTransfer.setData('application/x-tla-queue', item.id)}
+                onDragOver={(event) => { if (item.status === 'queued') event.preventDefault(); }}
+                onDrop={(event) => {
+                  event.preventDefault();
+                  const from = event.dataTransfer.getData('application/x-tla-queue');
+                  if (item.status === 'queued' && queued.some((song) => song.id === from && song.status === 'queued')) {
+                    void move(from, item.id);
+                  }
+                }}>
                 <span className="w-6 shrink-0 text-center text-[12px] tabular-nums text-slate-500">{index + 1}</span>
                 <Thumb url={item.thumbnailUrl} />
                 <div className="min-w-0 flex-1">
@@ -136,14 +149,19 @@ export default function QueuePage(): JSX.Element {
   }
 
   async function reorder(id: string, direction: -1 | 1): Promise<void> {
-    const ids = queue.items.map((i) => i.id);
-    const index = ids.indexOf(id);
-    const target = index + direction;
-    if (index < 0 || target < 0 || target >= ids.length) return;
-    const next = [...ids];
-    const [moved] = next.splice(index, 1);
-    if (moved) next.splice(target, 0, moved);
-    await action('/api/queue/reorder', { ids: next });
+    const ids = queued.filter((item) => item.status === 'queued').map((item) => item.id);
+    const target = ids[ids.indexOf(id) + direction];
+    if (ids.includes(id) && target) await move(id, target);
+  }
+
+  async function move(id: string, target: string): Promise<void> {
+    const ids = queue.items.map((item) => item.id);
+    const sourceIndex = ids.indexOf(id);
+    const targetIndex = ids.indexOf(target);
+    if (sourceIndex < 0 || targetIndex < 0 || sourceIndex === targetIndex) return;
+    ids.splice(sourceIndex, 1);
+    ids.splice(targetIndex, 0, id);
+    await action('/api/queue/reorder', { ids });
   }
 }
 
