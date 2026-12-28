@@ -9,6 +9,7 @@ class RetryableDownloadError extends Error {}
 
 export async function downloadVerifiedArchive(options: {
   fetch: ArchiveFetch;
+  http1Fetch?: ArchiveFetch;
   url: string;
   file: string;
   bytes: number;
@@ -21,6 +22,7 @@ export async function downloadVerifiedArchive(options: {
 }): Promise<void> {
   const { fetch, file, bytes, sha256, signal, progress, verifying, retry } = options;
   const fs = pearDisk.promises;
+  let transport = fetch;
   for (let attempt = 1; ; attempt++) {
     signal.throwIfAborted();
     const idle = new AbortController();
@@ -34,7 +36,7 @@ export async function downloadVerifiedArchive(options: {
     try {
       rearm();
       const start = Date.now();
-      const response = await fetch(options.url, { signal: transfer }).catch((error: unknown) => {
+      const response = await transport(options.url, { signal: transfer }).catch((error: unknown) => {
         signal.throwIfAborted();
         throw new RetryableDownloadError(idle.signal.aborted ? String(idle.signal.reason) : String(error));
       });
@@ -71,6 +73,7 @@ export async function downloadVerifiedArchive(options: {
       return;
     } catch (error) {
       if (!(error instanceof RetryableDownloadError) || attempt >= 3 || signal.aborted) throw error;
+      if (options.http1Fetch && error.message.includes('ERR_HTTP2_PROTOCOL_ERROR')) transport = options.http1Fetch;
       retry(attempt + 1, error.message);
     } finally {
       clearTimeout(timer);

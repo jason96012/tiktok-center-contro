@@ -206,7 +206,7 @@ export class PearProcessManager {
       this.downloadState = { phase: 'downloading', percent: 0, bytesReceived: 0, totalBytes: PEAR_ARCHIVE_BYTES, version: PEAR_PINNED_VERSION };
       logger.info('pear', `開始下載 Pear Desktop ${PEAR_PINNED_VERSION}（${PEAR_ARCHIVE_BYTES} bytes）`);
       await downloadVerifiedArchive({
-        fetch: this.downloadFetch, url: PEAR_DOWNLOAD_URL, file: archive,
+        fetch: this.downloadFetch, http1Fetch: (url, init) => fetch(url, init), url: PEAR_DOWNLOAD_URL, file: archive,
         bytes: PEAR_ARCHIVE_BYTES, sha256: PEAR_ARCHIVE_SHA256, signal,
         progress: (progress) => { Object.assign(this.downloadState, progress); },
         verifying: () => { this.downloadState.phase = 'verifying'; this.downloadState.error = undefined; },

@@ -856,6 +856,7 @@ test('Pear downloads retry a broken stream and preserve integrity and cancellati
   const file = path.join(folder, 'player.7z');
   const data = Buffer.from('fixture archive payload');
   let calls = 0;
+  let fallbackCalls = 0;
   const retries = [];
   const base = {
     url: 'https://example.invalid/test.7z', file, bytes: data.length,
@@ -866,8 +867,9 @@ test('Pear downloads retry a broken stream and preserve integrity and cancellati
   try {
     await kit.downloadVerifiedArchive({
       ...base,
+      http1Fetch: async () => { fallbackCalls++; return new Response(data); },
       fetch: async () => {
-        if (++calls !== 1) return new Response(data);
+        calls++;
         let sent = false;
         return new Response(new ReadableStream({ pull(controller) {
           if (sent) controller.error(new Error('net::ERR_HTTP2_PROTOCOL_ERROR'));
@@ -876,6 +878,8 @@ test('Pear downloads retry a broken stream and preserve integrity and cancellati
       }
     });
     assert.deepEqual(retries, [2]);
+    assert.equal(calls, 1);
+    assert.equal(fallbackCalls, 1);
     assert.deepEqual(fs.readFileSync(file), data);
     await assert.rejects(kit.downloadVerifiedArchive({ ...base, sha256: '0'.repeat(64),
       fetch: async () => new Response(data) }), /SHA256/);
