@@ -189,6 +189,10 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
       if (client.role === 'ui' || client.role === 'overlay') {
         ws.send(JSON.stringify({ type: 'status', data: runtime.status() }));
         ws.send(JSON.stringify({ type: 'nowplaying', data: runtime.nowPlayingState() }));
+        if (client.role === 'ui') {
+          ws.send(JSON.stringify({ type: 'events.snapshot', data: runtime.recentEvents(100) }));
+          ws.send(JSON.stringify({ type: 'queue.snapshot', data: songQueue.snapshot() }));
+        }
         if (client.role === 'overlay') {
           ws.send(JSON.stringify({ type: 'settings', data: { overlays: settings.get().overlays } }));
           ws.send(JSON.stringify({ type: 'music.queue', data: publicMusicQueue() }));
@@ -210,7 +214,10 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
     return songQueue.snapshot().items.filter((item) => item.status === 'queued')
       .map(({ id, title }) => ({ id, title }));
   }
-  const publishMusicQueue = () => broadcast('overlay', 'music.queue', publicMusicQueue());
+  const publishMusicQueue = () => {
+    broadcast('overlay', 'music.queue', publicMusicQueue());
+    broadcast('ui', 'queue.snapshot', songQueue.snapshot());
+  };
   songQueue.on('changed', publishMusicQueue);
 
   function broadcast(target: 'ui' | 'overlay' | 'audio', type: string, data?: unknown): void {

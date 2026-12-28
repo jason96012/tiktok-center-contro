@@ -229,6 +229,7 @@ export class Runtime extends EventEmitter {
     this.giftedViewers.clear();
     songPermissions.resetRuntimeState(true);
     this.events = [];
+    this.emitMessage({ target: 'ui', type: 'events.snapshot', data: [] });
     this.consecutiveInserts = 0;
     for (const off of this.unsubscribers) off();
     this.unsubscribers = [];

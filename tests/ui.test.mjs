@@ -14,6 +14,7 @@
  *   npm run test:ui
  */
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -72,8 +73,12 @@ before(async () => {
 
 after(async () => {
   await browser?.close().catch(() => {});
-  proc?.kill('SIGTERM');
-  if (dataDir) rmSync(dataDir, { recursive: true, force: true });
+  if (proc && proc.exitCode === null && proc.signalCode === null) {
+    const exited = once(proc, 'exit');
+    proc.kill('SIGTERM');
+    await exited;
+  }
+  if (dataDir) rmSync(dataDir, { recursive: true, force: true, maxRetries: 3 });
 });
 
 test('首次啟動精靈可以走完 8 個步驟並寫入完成狀態', async () => {
@@ -142,13 +147,23 @@ test('模擬事件會即時出現在事件頁面（含 VIP 標記）', async () 
   await api('/api/vip/add', 'POST', { uniqueId: 'vip_tester' });
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const page = await ctx.newPage();
+  let injected = false;
+  await page.route('**/api/bootstrap', async (route) => {
+    const bootstrap = await route.fetch();
+    if (!injected) {
+      injected = true;
+      // Deliver a real simulator event after the HTTP snapshot, before WS startup.
+      const gift = await api('/api/simulate', 'POST', { type: 'gift', nickname: '送禮測試', uniqueId: 'vip_tester', giftName: '玫瑰', count: 3 });
+      assert.equal(gift.json.accepted, true);
+    }
+    await route.fulfill({ response: bootstrap });
+  });
   await page.goto(`${origin}/?t=${token}#/events`, { waitUntil: 'networkidle' });
-  await page.waitForTimeout(800);
+  await page.getByText('送禮測試', { exact: true }).first().waitFor();
 
-  await api('/api/simulate', 'POST', { type: 'gift', nickname: '送禮測試', uniqueId: 'vip_tester', giftName: '玫瑰', count: 3 });
   await api('/api/simulate', 'POST', { type: 'comment', nickname: '留言測試', uniqueId: 'c1', comment: '點歌 晴天' });
   await api('/api/simulate', 'POST', { type: 'member', nickname: '進場測試', uniqueId: 'm1' });
-  await page.waitForTimeout(1500);
+  await page.getByText('送禮測試', { exact: true }).first().waitFor();
 
   const text = await page.locator('body').innerText();
   assert.match(text, /玫瑰/, '應顯示送禮事件');

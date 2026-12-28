@@ -119,6 +119,24 @@ export default function PlayerPage(): JSX.Element {
 
   return (
     <div>
+      <PageHeader
+        title="音樂控制中心"
+        description="管理 Pear Desktop、本機音訊、點歌與同步歌詞。"
+        actions={
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" onClick={() => void apiPost('/api/queue/previous')}>上一首</Button>
+            <Button size="sm" onClick={() => void apiPost('/api/queue/pause')}>暫停</Button>
+            <Button size="sm" onClick={() => void apiPost('/api/queue/resume')}>播放</Button>
+            <Button size="sm" variant="danger" onClick={() => void apiPost('/api/queue/skip')}>切歌</Button>
+          </div>
+        }
+      />
+      <nav aria-label="音樂設定捷徑" className="mb-4 flex flex-wrap gap-3 text-sm text-slate-300">
+        <a href="#/queue">點歌佇列</a>
+        <a href="#/songPermissions">點歌權限</a>
+        <a href="#/audio">音訊設定</a>
+        <a href="#/diagnostics">診斷與修復</a>
+      </nav>
       <Card
         title="音樂播放器狀態（Pear Desktop）"
         description="自動偵測、啟動與異常修復；不需手動操作第三方播放器"
@@ -239,17 +257,7 @@ export default function PlayerPage(): JSX.Element {
         )}
       </Card>
 
-      <PageHeader
-        title="YouTube 播放器"
-        description="音樂使用 YouTube 官方播放器播放，遵守平台條款，不繞過廣告或任何存取限制。音量與背景音樂閃避由音訊控制中心統一管理。"
-        actions={
-          <div className="flex gap-2">
-            <Button size="sm" onClick={() => void apiPost('/api/queue/pause')}>暫停</Button>
-            <Button size="sm" onClick={() => void apiPost('/api/queue/resume')}>播放</Button>
-            <Button size="sm" variant="danger" onClick={() => void apiPost('/api/queue/skip')}>切歌</Button>
-          </div>
-        }
-      />
+
 
       <div className="grid gap-6 lg:grid-cols-3">
         <Card title="目前播放" className="lg:col-span-2">

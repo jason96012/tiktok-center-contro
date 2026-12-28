@@ -203,6 +203,7 @@ export const useStore = create<StoreState>((set, get) => ({
 function connectSocket(set: (partial: Partial<StoreState>) => void, get: () => StoreState): void {
   if (socket) {
     socket.onclose = null;
+    socket.onmessage = null;
     socket.close();
   }
   try {
@@ -225,9 +226,15 @@ function connectSocket(set: (partial: Partial<StoreState>) => void, get: () => S
       case 'status':
         set({ status: message.data as ServiceStatus });
         break;
+      case 'events.snapshot':
+        set({ events: message.data as LiveEvent[] });
+        break;
+      case 'queue.snapshot':
+        set({ queue: message.data as StoreState['queue'] });
+        break;
       case 'event': {
         const event = message.data as LiveEvent;
-        const events = [...state.events, event].slice(-200);
+        const events = [...state.events.filter((existing) => existing.id !== event.id), event].slice(-200);
         set({ events });
         break;
       }
