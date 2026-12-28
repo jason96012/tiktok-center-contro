@@ -44,8 +44,12 @@ export default function HomePage(): JSX.Element {
   };
 
   const simulate = async (type: string): Promise<void> => {
-    await apiPost('/api/simulate', { type, comment: type === 'comment' ? '點歌 晴天' : undefined });
-    toast({ kind: 'ok', title: `已送出模擬事件：${type}` });
+    try {
+      const result = await apiPost<{ ok: boolean }>('/api/simulate', { type, comment: type === 'comment' ? '#晴天' : undefined });
+      toast({ kind: result.ok ? 'ok' : 'warn', title: result.ok ? '已送出模擬事件' : '模擬事件已達速率限制' });
+    } catch {
+      toast({ kind: 'warn', title: '請停止正式直播助手，再切換至模擬模式' });
+    }
   };
 
   return (
@@ -136,8 +140,8 @@ export default function HomePage(): JSX.Element {
               title="YouTube 點歌"
               detail={status?.youtube.detail ?? ''}
               health={status?.youtube.health ?? 'off'}
-              onAction={() => navigate('settings')}
-              actionLabel="設定金鑰"
+              onAction={() => navigate('player')}
+              actionLabel="檢查播放器"
             />
             <ServiceRow
               title="語音朗讀"
@@ -271,7 +275,7 @@ export default function HomePage(): JSX.Element {
           <Steps
             steps={[
               '在「系統設定」填入你的 TikTok 使用者名稱（不需要加 @）',
-              '想用歌名點歌的話，在「系統設定 → YouTube」貼上免費 API 金鑰；不設定也能用「貼網址點歌」',
+              '在「音樂播放器」確認 Pear Desktop 已連線，即可依歌名或歌手搜尋，不需設定金鑰',
               '到「直播圖層管理」把圖層網址貼進 OBS 或 TikTok LIVE Studio',
               '按下上方「開始直播助手」，就完成了'
             ]}

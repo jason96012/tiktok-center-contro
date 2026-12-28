@@ -56,10 +56,23 @@ let analyser: AnalyserNode | null = null;
 
 let mix: Mix = { master: 100, music: 70, voice: 90, effect: 80, system: 60, ducking: false, fadeMs: 450, limiter: true };
 
+let outputDeviceId = '';
+async function applyOutput(target: AudioContext | HTMLMediaElement, deviceId: string): Promise<void> {
+  const device = target as typeof target & { setSinkId?: (id: string) => Promise<void> };
+  if (!device.setSinkId || !deviceId && outputDeviceId === '') return;
+  try {
+    await device.setSinkId(deviceId);
+  } catch {
+    await device.setSinkId('').catch(() => undefined);
+    send('audio.output.error', { message: '無法使用指定裝置，已改用預設輸出' });
+  }
+}
+
 function ensureContext(): AudioContext {
   if (context) return context;
   const Ctor = window.AudioContext ?? (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
   context = new Ctor();
+  if (outputDeviceId) void applyOutput(context, outputDeviceId);
   masterGain = context.createGain();
   voiceGain = context.createGain();
   effectGain = context.createGain();
@@ -405,6 +418,7 @@ async function playLocal(payload: { assetId?: string; url?: string; title?: stri
   localEl.src = payload.url ? `${payload.url}${payload.url.includes('?') ? '&' : '?'}t=${encodeURIComponent(TOKEN)}` : '';
   localEl.volume = Math.max(0, Math.min(1, effectiveMusicVolume() / 100));
   try {
+    if (outputDeviceId) await applyOutput(localEl, outputDeviceId);
     await localEl.play();
     setMode('播放本機音樂');
     sendMusic('music.started', { source: 'local', assetId: payload.assetId ?? '', title: payload.title ?? '' });
@@ -766,6 +780,15 @@ function connect(): void {
       case 'test.tone':
         playTestTone((message.data as { id?: string } | undefined)?.id ?? `tone-${Date.now()}`);
         break;
+      case 'audio.output': {
+        const next = typeof message.data === 'string' ? message.data : '';
+        if (next !== outputDeviceId) {
+          if (context) void applyOutput(context, next);
+          if (localAudio) void applyOutput(localAudio, next);
+          outputDeviceId = next;
+        }
+        break;
+      }
       case 'settings': {
         const settings = message.data as { audio?: Mix; youtube?: { musicVolume: number } };
         if (settings.audio) {

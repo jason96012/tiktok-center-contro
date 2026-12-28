@@ -1,7 +1,7 @@
 {
   "name": "tiktok-live-assistant",
   "productName": "TikTok LIVE 智慧直播助手",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "description": "TikTok LIVE 智慧直播助手 - 整合點歌、語音朗讀、進場動畫、送禮特效與 OBS 串接的全自動直播控制台",
   "main": "dist/main/main.js",
   "author": {

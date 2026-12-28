@@ -25,3 +25,10 @@
 | Windows DPAPI | NOT_VERIFIED | 自測區分 Windows Electron 與其他環境。需用 Windows 實際寫入並重啟驗證。 |
 
 [Windows 實機驗收操作指南](WINDOWS_ACCEPTANCE_CHECKLIST.md)
+
+## 1.0.6 續接
+
+- 主播旅程與 QiGo 公開資料研究已納入此版。參見 [驗收](FINAL_ACCEPTANCE.md) 與 [差距](FEATURE_GAP_ANALYSIS.md)。
+- 需由具備測試帳號且有授權音源的 Windows 10／11 實機驗證真實 TikTok 發送端、授權串流歌曲、外接音訊、三通道同時擷取、睡眠／喚醒及完整 8 小時。
+- 已簽章安裝與實際差分更新需提供受信任簽章及隔離更新來源。Windows Runner 產物不作正式發行。
+- Vox 或其他服務可在取得官方公開控制介面與可使用的授權後評估。

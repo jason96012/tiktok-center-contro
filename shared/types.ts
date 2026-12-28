@@ -101,6 +101,7 @@ export interface YouTubeSettings {
   cooldownSec: number;
   blacklistKeywords: string[];
   defaultPlaylistUrl: string;
+  fallbackAssetIds?: string[];
   musicVolume: number;
   searchCacheTtlHours: number;
 }
@@ -194,6 +195,7 @@ export interface AssetRecord {
 }
 
 export interface AudioSettings {
+  outputDeviceId?: string;
   musicEnabled?: boolean;
   voiceEnabled?: boolean;
   effectEnabled?: boolean;
@@ -232,6 +234,10 @@ export interface OverlaySettings {
   fontScale: number;
   theme: 'dark' | 'light' | 'neon';
   showAvatar: boolean;
+  transparentMusic?: boolean;
+  musicColor?: string;
+  musicFont?: 'sans' | 'serif' | 'mono';
+  queueCount?: number;
 }
 
 export interface AppSettings {
@@ -362,6 +368,7 @@ export interface NowPlayingState {
   durationSec: number;
   volume: number;
   errorDetail?: string;
+  lyric?: string;
 }
 
 export interface OverlayPayload {

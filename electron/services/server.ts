@@ -1,3 +1,5 @@
+import { saveLicensedLyrics } from './lyrics-provider.js';
+import { searchMusic } from './music-providers.js';
 import type { EffectGroup, TtsEngine, Song } from '../../shared/types.js';
 import { traceTikTok } from './tiktok-trace.js';
 import http from 'node:http';
@@ -182,10 +184,15 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
         runtime.setOverlayClients(Array.from(clients).filter((c) => c.role === 'overlay').length);
       });
       ws.send(JSON.stringify({ type: 'hello', data: { role: client.role, version: APP_VERSION } }));
+      if (client.role === 'audio') ws.send(JSON.stringify({ type: 'audio.output', data: settings.get().audio.outputDeviceId ?? '' }));
       // 連線後立即補上目前狀態，圖層不需要等下一次事件
       if (client.role === 'ui' || client.role === 'overlay') {
         ws.send(JSON.stringify({ type: 'status', data: runtime.status() }));
         ws.send(JSON.stringify({ type: 'nowplaying', data: runtime.nowPlayingState() }));
+        if (client.role === 'overlay') {
+          ws.send(JSON.stringify({ type: 'settings', data: { overlays: settings.get().overlays } }));
+          ws.send(JSON.stringify({ type: 'music.queue', data: publicMusicQueue() }));
+        }
       }
     });
   });
@@ -198,6 +205,13 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
     // 預覽模式的代理主機（例如 *.e2b.app）僅在開發預覽時放行
     return /(^|\.)e2b\.app$/.test(host) || /(^|\.)arena\./i.test(host) || host === '0.0.0.0';
   }
+
+  function publicMusicQueue() {
+    return songQueue.snapshot().items.filter((item) => item.status === 'queued')
+      .map(({ id, title }) => ({ id, title }));
+  }
+  const publishMusicQueue = () => broadcast('overlay', 'music.queue', publicMusicQueue());
+  songQueue.on('changed', publishMusicQueue);
 
   function broadcast(target: 'ui' | 'overlay' | 'audio', type: string, data?: unknown): void {
     const payload = JSON.stringify({ type, data });
@@ -640,9 +654,12 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
       switch (pathname) {
         case '/api/settings': {
           const next = settings.patch(body);
-          if (next.audio) runtime.onAudioHostMessage('settings.applied', null);
+          if (next.audio) {
+            runtime.onAudioHostMessage('settings.applied', null);
+            broadcast('audio', 'audio.output', next.audio.outputDeviceId ?? '');
+          }
           broadcast('ui', 'settings', next);
-          broadcast('overlay', 'settings', next);
+          broadcast('overlay', 'settings', { overlays: next.overlays });
           json(200, { ok: true, settings: next });
           return;
         }
@@ -709,14 +726,28 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
           json(200, { ok: true });
           return;
         }
+        case '/api/music/lyrics': {
+          const { trackId, text, authorized } = body as { trackId?: string; text?: unknown; authorized?: boolean };
+          const song = runtime.nowPlayingState().item;
+          const ok = Boolean(song && song.id === trackId && typeof text === 'string' && text.length <= 60_000 &&
+            (!text.trim() || authorized === true) && saveLicensedLyrics(song, text));
+          if (ok) {
+            const data = runtime.nowPlayingState();
+            broadcast('ui', 'nowplaying', data);
+            broadcast('overlay', 'nowplaying', data);
+          }
+          json(200, { ok, message: ok ? '歌詞已更新' : '請確認曲目、LRC 時間標記與直播顯示授權' });
+          return;
+        }
         case '/api/music/search': {
           const query = sanitizeText((body as { query?: unknown })?.query, 200);
           if (!query) {
             json(400, { ok: false, error: '搜尋關鍵字不得為空' });
             return;
           }
-          const result = await pearManager.searchSongs(query);
-          json(200, { ...result, source: 'pear' });
+          const source = (body as { source?: unknown })?.source === 'local' ? 'local' : 'auto';
+          const result = await searchMusic(query, source);
+          json(200, { ...result, source: source === 'local' ? 'local' : 'pear' });
           return;
         }
         case '/api/assistant/start': {
@@ -732,6 +763,12 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
         case '/api/queue/skip': {
           runtime.skipCurrent('控制台操作');
           json(200, { ok: true, queue: songQueue.snapshot(), nowPlaying: runtime.nowPlayingState() });
+          return;
+        }
+        case '/api/queue/previous': {
+          const ok = runtime.replayPrevious();
+          json(200, { ok, message: ok ? '正在重播上一首' : '沒有可重播的上一首，或佇列已滿',
+            queue: songQueue.snapshot(), nowPlaying: runtime.nowPlayingState() });
           return;
         }
         case '/api/queue/pause': {
@@ -797,7 +834,7 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
               const song = await youtube.lookupVideo(parsed.videoId);
               if (song) songs = [song];
             } else if (!videoUrl && parsed.kind !== 'playlist' && !/^https?:\/\//i.test(input.trim())) {
-              const result = await pearManager.searchSongs(input);
+              const result = await searchMusic(input);
               songs = result.songs;
               if (!songs.length) {
                 json(200, { ok: false, manualSearch: true, message: result.error ?? 'Pear 找不到符合的歌曲。你也可以貼上影片網址或 ID。' });
@@ -871,8 +908,12 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
         }
         case '/api/queue/clear': {
           songQueue.clearQueue(true);
+          if ((body as { waitingOnly?: boolean })?.waitingOnly === true) {
+            json(200, { ok: true, queue: songQueue.snapshot() });
+            return;
+          }
           // 清空歌單時也要停止目前播放，否則會停在舊歌、新點的歌不會開始
-          runtime.skipCurrent('清空歌單');
+          runtime.skipCurrent('清空歌單', false);
           json(200, { ok: true, queue: songQueue.snapshot() });
           return;
         }
@@ -1020,6 +1061,10 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
           return;
         }
         case '/api/simulate': {
+          if (runtime.isRunning() && settings.get().tiktok.adapter !== 'simulator') {
+            json(409, { ok: false, message: '正式直播執行中，請先停止助手並切換到模擬模式' });
+            return;
+          }
           const { type, comment, uniqueId, nickname, giftName, count } = body as {
             type?: LiveEventType;
             comment?: string;
@@ -1033,7 +1078,7 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
             json(200, { ok: true, accepted, stats: (await import('./bus.js')).bus.stats() });
             return;
           }
-          const event = simulator.emit(type ?? 'comment', {
+          const { accepted, ...event } = simulator.emit(type ?? 'comment', {
             comment: comment ?? '模擬留言：主播好',
             giftName: giftName ?? '熊貓',
             comboCount: Number(count ?? 1),
@@ -1041,8 +1086,8 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
               uniqueId: uniqueId ?? 'sim_tester',
               nickname: nickname ?? '模擬觀眾'
             }
-          }) as LiveEvent;
-          json(200, { ok: true, event });
+          });
+          json(200, { ok: accepted, accepted, event });
           return;
         }
         case '/api/selftest/run': {
@@ -1055,7 +1100,7 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
           const s = settings.get();
           const notes: Array<{ level: 'ok' | 'warn' | 'blocked'; text: string }> = [];
           // 真的啟動執行流程（事件 → 動畫／語音／點歌）
-          if (!runtime.isRunning()) runtime.start();
+          if (!runtime.isRunning()) await runtime.start();
           notes.push({ level: 'ok', text: '直播助手已啟動（事件處理、動畫、語音、點歌都會運作）' });
 
           if (s.tiktok.adapter === 'simulator') {
@@ -1063,7 +1108,11 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
           } else if (!s.tiktok.username) {
             notes.push({ level: 'blocked', text: '尚未設定 TikTok 帳號，真實事件不會進來（可先用模擬模式預覽）' });
           } else {
-            notes.push({ level: 'ok', text: `已連線設定：@${s.tiktok.username}（開播後會自動接收事件）` });
+            const tiktok = runtime.status().tiktok;
+            notes.push({ level: tiktok.state === 'connected' ? 'ok' : 'warn',
+              text: tiktok.state === 'connected' ? `TikTok 已連線：@${s.tiktok.username}`
+                : `TikTok 尚未連線：${tiktok.detail}` });
+
           }
 
           if (!s.tts.enabled) {
@@ -1074,16 +1123,13 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
             notes.push({ level: 'ok', text: `語音朗讀已啟用（引擎：${tts.stats().activeEngine}）` });
           }
 
-          if (!youtube.hasApiKey()) {
-            notes.push({ level: 'blocked', text: '未設定 YouTube 金鑰：只能用「貼網址點歌」，關鍵字搜尋不可用（不影響其他功能）' });
+          if (!s.youtube.enabled) {
+            notes.push({ level: 'warn', text: '音樂播放目前關閉，可在系統設定開啟' });
+          } else if (pearManager.status().connected) {
+            notes.push({ level: 'ok', text: 'Pear Desktop 已連線，可免金鑰搜尋歌曲' });
           } else {
-            notes.push({ level: 'ok', text: 'YouTube 關鍵字搜尋已可用' });
-          }
-
-          if (s.youtube.enabled) {
-            notes.push({ level: 'ok', text: '點歌播放已啟用（使用可見的官方播放器，另支援本機音樂）' });
-          } else {
-            notes.push({ level: 'warn', text: '點歌播放目前關閉，可在「YouTube 播放器」頁開啟' });
+            notes.push({ level: 'warn', text: pearManager.status().lastError ??
+              (pearManager.busy ? 'Pear Desktop 正在初始化，可到音樂播放器查看進度' : 'Pear 尚未連線，可到音樂播放器執行修復') });
           }
 
           if ((runtime.status().serviceStates?.overlays?.state8 ?? '') !== 'running') {
@@ -1178,6 +1224,7 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
       return count;
     },
     close: async () => {
+      songQueue.off('changed', publishMusicQueue);
       for (const client of clients) client.socket.close();
       wss.close();
       await new Promise<void>((resolve) => server.close(() => resolve()));

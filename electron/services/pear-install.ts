@@ -39,7 +39,7 @@ export async function installInventory(root: string, relative = '', signal?: Abo
 export async function extractPearArchive(archive: string, destination: string, signal: AbortSignal): Promise<void> {
   const packaged = path.join(process.resourcesPath ?? '', 'pear-tools', '7za.exe');
   const development = path.join(process.cwd(), 'node_modules', '7zip-bin', 'win', 'x64', '7za.exe');
-  const binary = process.resourcesPath ? packaged : development;
+  const binary = process.resourcesPath && !process.defaultApp ? packaged : development;
   await fs.access(binary).catch(() => { throw new Error(`缺少 Pear 解壓工具：${binary}`); });
   const options = { signal, windowsHide: true, timeout: 120_000, maxBuffer: 4 * 1024 * 1024 };
   const { stdout } = await run(binary, ['l', '-slt', '-ba', '--', archive], options);

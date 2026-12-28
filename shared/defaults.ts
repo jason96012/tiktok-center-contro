@@ -4,7 +4,7 @@ export const SETTINGS_SCHEMA_VERSION = 2;
 export const DEFAULT_PORT = 17777;
 
 export const APP_NAME = 'TikTok LIVE 智慧直播助手';
-export const APP_VERSION = '1.0.5';
+export const APP_VERSION = '1.0.6';
 
 const overlay = (partial: Partial<OverlaySettings> = {}): OverlaySettings => ({
   enabled: true,

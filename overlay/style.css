@@ -413,3 +413,9 @@
   color: var(--muted);
   font-size: calc(18px * var(--font-scale));
 }
+
+.stage[hidden] { display: none; }
+.np-card, .queue-list { color: var(--music-text, inherit); }
+.music-clear .np-card, .music-clear .queue-list { background: transparent !important; box-shadow: none; border-color: transparent; }
+.music-cover { width: 64px; height: 64px; object-fit: cover; border-radius: 8px; }
+.music-lyric { font-weight: 700; margin: 0.6em 0 0; overflow-wrap: anywhere; }

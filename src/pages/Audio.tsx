@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useStore } from '../lib/store.js';
 import { apiPost } from '../lib/api.js';
 import { Button, Card, cx, Modal, PageHeader, Slider, Steps, Stat, Toggle } from '../components/ui.js';
@@ -7,6 +7,17 @@ export default function AudioPage(): JSX.Element {
   const { settings, status, patchSettings, nowPlaying } = useStore();
   const [wizardOpen, setWizardOpen] = useState(false);
   const [wizardStep, setWizardStep] = useState(0);
+  const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
+  useEffect(() => {
+    const media = navigator.mediaDevices;
+    if (!media) return;
+    const load = () => void media.enumerateDevices()
+      .then((all) => setDevices(all.filter((device) => device.kind === 'audiooutput' && device.deviceId && device.deviceId !== 'default')))
+      .catch(() => setDevices([]));
+    load();
+    media.addEventListener('devicechange', load);
+    return () => media.removeEventListener('devicechange', load);
+  }, []);
   const audio = settings?.audio;
 
   if (!audio) return <div />;
@@ -60,6 +71,21 @@ export default function AudioPage(): JSX.Element {
               </div>
             ))}
           </div>
+        </Card>
+
+        <Card title="輸出裝置">
+          <label className="space-y-2 text-sm">
+            <span>助手音效、合成語音及本機音訊</span>
+            <select aria-label="助手音訊輸出" value={audio.outputDeviceId ?? ''}
+              onChange={(event) => patch({ outputDeviceId: event.target.value })}
+              className="block w-full rounded border border-white/10 bg-slate-900 p-2">
+              <option value="">Windows 預設輸出</option>
+              {audio.outputDeviceId && !devices.some((device) => device.deviceId === audio.outputDeviceId) &&
+                <option value={audio.outputDeviceId}>先前裝置（未偵測到）</option>}
+              {devices.map((device, index) => <option key={device.deviceId} value={device.deviceId}>{device.label || `輸出裝置 ${index + 1}`}</option>)}
+            </select>
+          </label>
+          <p className="mt-2 text-xs text-slate-400">Pear Desktop 和 Windows 系統語音走各自的輸出。需要指定裝置時，請在 Windows 音量混音程式為它們選擇輸出。</p>
         </Card>
 
         <Card title="自動閃避與保護">

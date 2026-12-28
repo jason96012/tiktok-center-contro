@@ -40,11 +40,12 @@ interface AnimationPayload {
 }
 
 interface NowPlaying {
-  item: { title: string; channelTitle: string; requestedBy?: { nickname: string } } | null;
+  item: { title: string; channelTitle: string; thumbnailUrl?: string; requestedBy?: { nickname: string } } | null;
   status: string;
   positionSec: number;
   durationSec: number;
   volume: number;
+  lyric?: string;
 }
 
 const state = {
@@ -52,7 +53,7 @@ const state = {
   queue: [] as Array<{ id: string; title: string; requestedBy?: { nickname: string } }>,
   comments: [] as Array<{ nickname: string; text: string; type: string }>,
   notifications: [] as Array<{ id: string; kind: string; text: string }>,
-  settings: null as { overlays: Record<string, { theme: string; fontScale: number; showAvatar: boolean }> } | null,
+  settings: null as { overlays: Record<string, { theme: string; fontScale: number; showAvatar: boolean; enabled?: boolean; transparentMusic?: boolean; musicColor?: string; musicFont?: string; queueCount?: number }> } | null,
   rules: [] as Array<{ assetId: string; name: string }>
 };
 
@@ -105,6 +106,10 @@ function handle(type: string | undefined, data: unknown): void {
       }
       break;
     }
+    case 'music.queue':
+      state.queue = data as typeof state.queue;
+      if (kind === 'queue' || kind === 'nowplaying') renderMusic();
+      break;
     case 'nowplaying':
       state.nowPlaying = data as NowPlaying;
       if (kind === 'nowplaying') renderNowPlaying();
@@ -145,26 +150,6 @@ function handle(type: string | undefined, data: unknown): void {
 
 function requestSync(): void {
   send('sync.request');
-  // 圖層需要主動取得目前佇列與設定
-  void fetch('/api/bootstrap', { credentials: 'same-origin' })
-    .then((res) => (res.ok ? res.json() : null))
-    .then((data: unknown) => {
-      const payload = data as { settings?: unknown; queue?: unknown; nowPlaying?: NowPlaying } | null;
-      if (!payload) return;
-      if (payload.settings) {
-        state.settings = payload.settings as typeof state.settings;
-        applySettings();
-      }
-      if (payload.queue) {
-        state.queue = (payload.queue as { items: typeof state.queue }).items ?? [];
-        if (kind === 'queue') renderQueue();
-      }
-      if (payload.nowPlaying) {
-        state.nowPlaying = payload.nowPlaying;
-        if (kind === 'nowplaying') renderNowPlaying();
-      }
-    })
-    .catch(() => undefined);
 }
 
 function applySettings(): void {
@@ -172,6 +157,13 @@ function applySettings(): void {
   if (!overlay) return;
   stage.className = `stage theme-${overlay.theme}`;
   stage.style.setProperty('--font-scale', String(overlay.fontScale / 100));
+  stage.hidden = overlay.enabled === false;
+  if (kind === 'queue' || kind === 'nowplaying') {
+    stage.classList.toggle('music-clear', Boolean(overlay.transparentMusic));
+    stage.style.setProperty('--music-text', overlay.musicColor ?? '');
+    stage.style.fontFamily = overlay.musicFont === 'serif' ? 'serif' : overlay.musicFont === 'mono' ? 'monospace' : '';
+    renderMusic();
+  }
 }
 
 /* ------------------------------ 動畫播放 ------------------------------ */
@@ -348,6 +340,11 @@ function sparkles(): HTMLElement {
 
 /* ------------------------------ 各圖層畫面 ------------------------------ */
 
+function renderMusic(): void {
+  if (kind === 'queue') renderQueue();
+  else renderNowPlaying();
+}
+
 function renderNowPlaying(): void {
   const data = state.nowPlaying;
   stage.replaceChildren();
@@ -364,7 +361,7 @@ function renderNowPlaying(): void {
 
   const meta = document.createElement('div');
   meta.className = 'np-meta';
-  meta.textContent = data.item.requestedBy ? `${data.item.requestedBy.nickname} 點播` : data.item.channelTitle || 'YouTube';
+  meta.textContent = [data.item.channelTitle, data.item.requestedBy && `${data.item.requestedBy.nickname} 點播`].filter(Boolean).join(' · ');
 
   const bar = document.createElement('div');
   bar.className = 'np-bar';
@@ -373,7 +370,31 @@ function renderNowPlaying(): void {
   fill.style.width = `${Math.min(100, (data.positionSec / Math.max(1, data.durationSec)) * 100)}%`;
   bar.appendChild(fill);
 
+  if (data.item.thumbnailUrl?.startsWith('https://')) {
+    const cover = document.createElement('img');
+    cover.className = 'music-cover';
+    cover.alt = '';
+    cover.referrerPolicy = 'no-referrer';
+    cover.src = data.item.thumbnailUrl;
+    card.appendChild(cover);
+  }
   card.append(title, meta, bar);
+  if (data.lyric) {
+    const lyric = document.createElement('p');
+    lyric.className = 'music-lyric';
+    lyric.textContent = data.lyric;
+    card.appendChild(lyric);
+  }
+  const upcoming = state.queue.slice(0, state.settings?.overlays?.[kind]?.queueCount ?? 3);
+  if (upcoming.length) {
+    const list = document.createElement('ol');
+    for (const item of upcoming) {
+      const row = document.createElement('li');
+      row.textContent = item.title;
+      list.appendChild(row);
+    }
+    card.appendChild(list);
+  }
   stage.appendChild(card);
 }
 
@@ -389,7 +410,7 @@ function renderQueue(): void {
   if (state.queue.length === 0) {
     list.appendChild(emptyHint('目前沒有待播歌曲'));
   } else {
-    state.queue.slice(0, 6).forEach((item, index) => {
+    state.queue.slice(0, state.settings?.overlays?.[kind]?.queueCount ?? 6).forEach((item, index) => {
       const row = document.createElement('div');
       row.className = 'queue-row';
       const no = document.createElement('span');

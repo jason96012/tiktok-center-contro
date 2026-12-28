@@ -108,6 +108,13 @@ export default function OverlaysPage(): JSX.Element {
               </Field>
             </div>
 
+            {(selected === 'nowplaying' || selected === 'queue') && <>
+              <Toggle label="透明背景" checked={Boolean(current.transparentMusic)} onChange={(value) => patchOverlay(selected, { transparentMusic: value })} />
+              <Field label="文字色彩"><input type="color" value={current.musicColor ?? '#ffffff'} onChange={(event) => patchOverlay(selected, { musicColor: event.target.value })} /></Field>
+              <Select label="字型" value={current.musicFont ?? 'sans'} onChange={(value) => patchOverlay(selected, { musicFont: value })}
+                options={[{ value: 'sans', label: '無襯線' }, { value: 'serif', label: '襯線' }, { value: 'mono', label: '等寬' }]} />
+              <Slider label="待播顯示數量" min={0} max={15} value={current.queueCount ?? (selected === 'queue' ? 6 : 3)} onChange={(value) => patchOverlay(selected, { queueCount: value })} />
+            </>}
             <Slider label="字體大小" value={current.fontScale} min={50} max={200} onChange={(v) => patchOverlay(selected, { fontScale: v })} suffix="%" />
             <Select
               label="圖層風格"

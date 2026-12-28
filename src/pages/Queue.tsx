@@ -9,7 +9,8 @@ export default function QueuePage(): JSX.Element {
   const queued = queue.items.filter((i) => i.status === 'queued' || i.status === 'loading' || i.status === 'playing');
 
   const action = async (path: string, body?: unknown): Promise<void> => {
-    await apiPost(path, body);
+    const result = await apiPost<{ ok: boolean; message?: string }>(path, body);
+    if (!result.ok) toast({ kind: 'warn', title: result.message ?? '無法完成佇列操作' });
     await useStore.getState().refresh();
   };
 
@@ -23,8 +24,9 @@ export default function QueuePage(): JSX.Element {
             <Button size="sm" onClick={() => void patch({ youtube: { autoApprove: !settings?.youtube.autoApprove } })}>
               {settings?.youtube.autoApprove ? '切換為審核模式' : '切換為全自動模式'}
             </Button>
+            <Button size="sm" variant="ghost" onClick={() => void action('/api/queue/clear', { waitingOnly: true })}>清空待播</Button>
             <Button size="sm" variant="danger" onClick={() => void action('/api/queue/clear')}>
-              清空待播
+              停止並清空佇列
             </Button>
           </div>
         }
@@ -68,6 +70,7 @@ export default function QueuePage(): JSX.Element {
         description="由上往下依序播放。拖曳待播歌曲或使用上下移按鈕排序。"
         actions={
           <div className="flex gap-2">
+            <Button size="sm" onClick={() => void action('/api/queue/previous')}>重播上一首</Button>
             <Button size="sm" onClick={() => void action('/api/queue/pause')}>暫停</Button>
             <Button size="sm" onClick={() => void action('/api/queue/resume')}>播放</Button>
             <Button size="sm" onClick={() => void action('/api/queue/skip')}>下一首</Button>

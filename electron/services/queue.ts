@@ -43,6 +43,7 @@ interface PersistShape {
   items: QueueItem[];
   currentId: string | null;
   savedAt: number;
+  history?: QueueItem[];
 }
 
 const MAX_ITEMS = 200;
@@ -63,7 +64,13 @@ export class SongQueue extends EventEmitter {
       () => ({ items: [], currentId: null, savedAt: Date.now() }),
       (v) => typeof v === 'object' && v !== null && Array.isArray((v as PersistShape).items)
     );
-    this.items = (result.value.items ?? []).filter((i) => i && typeof i.videoId === 'string').slice(0, MAX_ITEMS);
+    const stored = result.value.items.filter((item) => item && typeof item.videoId === 'string');
+    const finished = new Set(['played', 'failed', 'skipped', 'rejected']);
+    this.items = stored.filter((item) => !finished.has(item.status)).slice(0, MAX_ITEMS);
+    const history = Array.isArray(result.value.history) ? result.value.history : [];
+    this.history = [...new Map([...history, ...stored.filter((item) => finished.has(item.status))]
+      .filter((item) => item && typeof item.id === 'string' && finished.has(item.status))
+      .map((item) => [item.id, item])).values()].slice(-100);
     this.currentId = result.value.currentId ?? null;
     // 上次關閉時正在播放的歌，下次啟動重新排回佇列最前面
     const current = this.items.find((i) => i.id === this.currentId);
@@ -78,7 +85,8 @@ export class SongQueue extends EventEmitter {
     writeJsonAtomic(queueFile(), {
       items: this.items,
       currentId: this.currentId,
-      savedAt: Date.now()
+      savedAt: Date.now(),
+      history: this.history
     } satisfies PersistShape);
     this.emit('changed', this.snapshot());
   }
@@ -272,6 +280,30 @@ export class SongQueue extends EventEmitter {
     return this.items.find((i) => i.id === this.currentId) ?? null;
   }
 
+  requeueCurrent(): void {
+    const current = this.current();
+    if (!current) return;
+    current.status = 'queued';
+    this.currentId = null;
+    this.items = [current, ...this.items.filter((item) => item.id !== current.id)];
+    this.persist();
+  }
+
+  enqueuePrevious(allowRemote: boolean): boolean {
+    const current = this.current();
+    const previous = this.history.slice().reverse().find((item) =>
+      (item.status === 'played' || item.status === 'skipped') && (allowRemote || item.assetId) &&
+      (item.assetId ? item.assetId !== current?.assetId : item.videoId !== current?.videoId));
+    if (!previous || this.items.length >= MAX_ITEMS) return false;
+    if (current) current.status = 'queued';
+    this.currentId = null;
+    this.items = [{
+      ...previous, id: `q-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`, status: 'queued', playedAt: undefined, failReason: undefined
+    }, ...this.items];
+    this.persist();
+    return true;
+  }
+
   markFinished(status: 'played' | 'failed' | 'skipped', failReason?: string): void {
     this.load();
     const current = this.items.find((i) => i.id === this.currentId);
@@ -281,8 +313,7 @@ export class SongQueue extends EventEmitter {
       if (failReason) current.failReason = failReason;
       this.history.push({ ...current });
       if (this.history.length > 100) this.history.shift();
-      this.items = this.items.filter((i) => i.id !== current.id || status === 'failed');
-      if (status !== 'failed') this.items = this.items.filter((i) => i.id !== current.id);
+      this.items = this.items.filter((i) => i.id !== current.id);
     }
     this.currentId = null;
     this.persist();

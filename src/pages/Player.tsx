@@ -5,7 +5,7 @@ import { apiGet, apiPost, uploadAsset } from '../lib/api.js';
 import { Button, Card, EmptyState, formatDuration, PageHeader, ProgressBar, Slider, Stat, Tag } from '../components/ui.js';
 
 export default function PlayerPage(): JSX.Element {
-  const { nowPlaying, status, queue, settings, toast, assets } = useStore();
+  const { nowPlaying, status, queue, settings, toast, assets, patchSettings } = useStore();
   const audioAssets = (assets ?? []).filter((asset) => String(asset.mime).startsWith('audio/'));
   const [uploading, setUploading] = useState(false);
 
@@ -26,9 +26,12 @@ export default function PlayerPage(): JSX.Element {
   };
   const [volume, setVolume] = useState(settings?.youtube.musicVolume ?? 70);
   const [searchQuery, setSearchQuery] = useState('');
+  const [searchSource, setSearchSource] = useState<'auto' | 'local'>('auto');
+  const [lyricsText, setLyricsText] = useState('');
+  const [lyricsAuthorized, setLyricsAuthorized] = useState(false);
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState('');
-  const [searchResults, setSearchResults] = useState<Array<{ videoId: string; title: string; channelTitle?: string; durationSec?: number; thumbnailUrl?: string }>>([]);
+  const [searchResults, setSearchResults] = useState<Array<{ videoId: string; assetId?: string; title: string; channelTitle?: string; durationSec?: number; thumbnailUrl?: string }>>([]);
   const [pear, setPear] = useState<{
     status: { available: boolean; running: boolean; connected: boolean; lastError?: string };
     download: { phase: string; percent: number; bytesPerSecond?: number; etaSeconds?: number; error?: string };
@@ -76,7 +79,7 @@ export default function PlayerPage(): JSX.Element {
     setSearching(true);
     setSearchError('');
     try {
-      const res = await apiPost<{ ok: boolean; source?: string; data?: unknown; songs?: Array<{ videoId: string; title: string; channelTitle?: string; durationSec?: number; thumbnailUrl?: string }>; errorCode?: string; error?: string }>('/api/music/search', { query: q });
+      const res = await apiPost<{ ok: boolean; source?: string; data?: unknown; songs?: Array<{ videoId: string; assetId?: string; title: string; channelTitle?: string; durationSec?: number; thumbnailUrl?: string }>; errorCode?: string; error?: string }>('/api/music/search', { query: q, source: searchSource });
       if (!res.ok) {
         setSearchResults([]);
         setSearchError(res.error || res.errorCode || '搜尋失敗，請確認 Pear Desktop 已啟動或稍後再試');
@@ -93,7 +96,7 @@ export default function PlayerPage(): JSX.Element {
 
   const addSearchedSong = async (selection: typeof searchResults[number], mode: 'now' | 'next' | 'queue') => {
     try {
-      const result = await apiPost<{ ok: boolean; message?: string }>('/api/queue/add', { selection, mode });
+      const result = await apiPost<{ ok: boolean; message?: string }>('/api/queue/add', selection.assetId ? { assetId: selection.assetId, mode } : { selection, mode });
       toast({ kind: result.ok ? 'ok' : 'warn', title: result.ok ? selection.title : '無法加入歌曲', detail: result.message });
       if (result.ok) await useStore.getState().refresh();
     } catch (error) {
@@ -102,6 +105,17 @@ export default function PlayerPage(): JSX.Element {
   };
 
   const item = nowPlaying?.item;
+  useEffect(() => { setLyricsText(''); setLyricsAuthorized(false); }, [item?.id]);
+  const updateLyrics = async (text: string) => {
+    try {
+      const result = await apiPost<{ ok: boolean; message: string }>('/api/music/lyrics', {
+        trackId: item?.id, text, authorized: lyricsAuthorized
+      });
+      toast({ kind: result.ok ? 'ok' : 'warn', title: result.message });
+    } catch (error) {
+      toast({ kind: 'error', title: '歌詞儲存失敗', detail: String(error) });
+    }
+  };
 
   return (
     <div>
@@ -146,6 +160,11 @@ export default function PlayerPage(): JSX.Element {
         description="與 TikTok 觀眾共用同一套搜尋服務（Pear Desktop）與唯一播放佇列"
       >
         <div className="flex flex-wrap gap-2">
+          <select aria-label="音樂搜尋來源" value={searchSource} onChange={(event) => setSearchSource(event.target.value === 'local' ? 'local' : 'auto')}
+            className="rounded-xl border border-white/10 bg-slate-900 px-3 text-sm text-slate-200">
+            <option value="auto">Pear 與本機素材庫</option>
+            <option value="local">僅本機素材庫</option>
+          </select>
           <input
             type="text"
             value={searchQuery}
@@ -162,7 +181,7 @@ export default function PlayerPage(): JSX.Element {
         {searchResults.length > 0 && (
           <ul className="mt-3 space-y-1.5">
             {searchResults.slice(0, 10).map((song) => (
-              <li key={song.videoId} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.07] bg-white/[0.03] px-3 py-2">
+              <li key={song.assetId ?? song.videoId} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.07] bg-white/[0.03] px-3 py-2">
                 <div className="flex items-center gap-3 min-w-0">
                   {song.thumbnailUrl && <img src={song.thumbnailUrl} alt="" className="h-9 w-12 rounded object-cover" />}
                   <div className="min-w-0">
@@ -264,7 +283,7 @@ export default function PlayerPage(): JSX.Element {
                     void apiPost('/api/queue/volume', { volume: next });
                   }}
                   suffix="%"
-                  hint="語音或特效播放時，系統會自動降到設定的百分比"
+                  hint="開啟音樂閃避後，語音或特效才會降低音樂音量"
                 />
                 <div className="panel-tight px-4 py-3">
                   <p className="label">點播者</p>
@@ -283,8 +302,7 @@ export default function PlayerPage(): JSX.Element {
               </div>
 
               <div className="rounded-xl border border-white/[0.07] bg-white/[0.03] p-3.5 text-[12px] leading-relaxed text-slate-400">
-                <strong className="text-slate-200">看不到影片畫面是正常的。</strong> 本程式只播放音樂，
-                影像不會出現在直播畫面（避免與你的鏡頭衝突）。若你希望播出 MV，請自行在 OBS 擷取瀏覽器視窗。
+                音樂播放器和直播圖層分開運作。在 OBS 或 LIVE Studio 加入音訊擷取，就能讓直播收到播放器的聲音。
               </div>
             </div>
           ) : (
@@ -296,11 +314,34 @@ export default function PlayerPage(): JSX.Element {
         </Card>
 
         <div className="space-y-6">
+          <Card title="同步歌詞" description="貼上你有權在直播顯示的 LRC，與目前曲目綁定。">
+            {nowPlaying?.lyric && <p className="mb-2 text-sm">{nowPlaying.lyric}</p>}
+            {item && <details className="space-y-2 text-sm">
+              <summary>編輯此曲目的歌詞</summary>
+              <textarea aria-label="LRC 歌詞" value={lyricsText} onChange={(event) => setLyricsText(event.target.value)}
+                placeholder="[00:10.50] 第一行" className="w-full rounded border border-white/10 bg-transparent p-2" />
+              <label className="flex gap-2"><input type="checkbox" checked={lyricsAuthorized} onChange={(event) => setLyricsAuthorized(event.target.checked)} />我有權在直播顯示這份歌詞</label>
+              <div className="flex gap-2">
+                <Button disabled={!lyricsAuthorized || !lyricsText.trim()} onClick={() => void updateLyrics(lyricsText)}>儲存歌詞</Button>
+                <Button variant="ghost" onClick={() => void updateLyrics('')}>移除此曲目歌詞</Button>
+              </div>
+            </details>}
+          </Card>
+          <Card title="備用歌單" description="佇列播完後，輪流播放你選取且有公開播放授權的本機素材。">
+            {audioAssets.length ? audioAssets.map((asset) => {
+              const selected = settings?.youtube.fallbackAssetIds ?? [];
+              return <label key={asset.id} className="flex gap-2 py-1 text-sm">
+                <input type="checkbox" checked={selected.includes(asset.id)} onChange={(event) => void patchSettings({
+                  youtube: { fallbackAssetIds: event.target.checked ? [...selected, asset.id] : selected.filter((id) => id !== asset.id) }
+                })} />{asset.name}
+              </label>;
+            }) : <p className="text-xs text-slate-400">請先加入本機音訊。</p>}
+          </Card>
           <Card title="播放狀態">
             <div className="grid grid-cols-2 gap-3">
               <Stat label="狀態" value={statusLabel(nowPlaying?.status ?? 'idle')} />
               <Stat label="待播" value={queue.items.filter((i) => i.status === 'queued').length} hint="首" />
-              <Stat label="搜尋額度" value={`${status?.youtube.quotaUsed ?? 0}`} hint={`上限 ${status?.youtube.quotaLimit ?? 10000}`} />
+              <Stat label="Pear 搜尋" value={pear?.status.connected ? '已連線' : '尚未連線'} />
               <Stat label="音樂閃避" value={status?.audio.ducking ? '進行中' : '待機'} tone={status?.audio.ducking ? 'warn' : 'default'} />
             </div>
           </Card>

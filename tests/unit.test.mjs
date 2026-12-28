@@ -701,8 +701,8 @@ test('點歌載入階段不標記播放，禁止嵌入試用下一個候選，�
   kit.runtime.on('message', record);
   try {
     const alternate = makeSong('bbbbbbbbbb1');
-    kit.songQueue.add(makeSong('aaaaaaaaaa1', { alternatives: [alternate] }), makeRules());
-    kit.songQueue.add(makeSong('cccccccccc1'), makeRules());
+    kit.songQueue.add(makeSong('aaaaaaaaaa1', { source: 'url', alternatives: [alternate] }), makeRules());
+    kit.songQueue.add(makeSong('cccccccccc1', { source: 'url' }), makeRules());
     kit.runtime.playNext();
     const first = messages.at(-1);
     assert.equal(first.videoId, 'aaaaaaaaaa1');
@@ -731,23 +731,21 @@ test('點歌：不同本機素材不會被當成同一個影片 ID', () => {
   assert.equal(queue.add(makeSong('', { assetId: 'sound-first' }), makeRules()).ok, false);
 });
 
-test('點歌：Error 101/150 無可嵌入備選時保留歌曲並提供官方網頁播放備援', () => {
+test('點歌：Error 101/150 無可嵌入備選時跳過受限歌曲，讓佇列繼續', () => {
   kit.songQueue.clearQueue(false);
   const messages = [];
   const record = (message) => { if (message.type === 'music.play') messages.push(message.data); };
   kit.runtime.on('message', record);
   try {
-    kit.songQueue.add(makeSong('dddddddddd1'), makeRules());
-    kit.songQueue.add(makeSong('eeeeeeeeee1'), makeRules());
+    kit.songQueue.add(makeSong('dddddddddd1', { source: 'url' }), makeRules());
+    kit.songQueue.add(makeSong('eeeeeeeeee1', { source: 'url' }), makeRules());
     kit.runtime.playNext();
     const first = messages.at(-1);
     assert.equal(first.videoId, 'dddddddddd1');
     kit.runtime.onAudioHostMessage('music.error', { requestId: first.requestId, code: 150, message: '禁止嵌入' });
     const np = kit.runtime.nowPlayingState();
-    assert.equal(np.item.videoId, 'dddddddddd1');
-    assert.equal(np.status, 'paused');
-    assert.match(np.errorDetail, /https:\/\/www\.youtube\.com\/watch\?v=dddddddddd1/);
-    assert.equal(kit.songQueue.current().videoId, 'dddddddddd1');
+    assert.equal(np.item.videoId, 'eeeeeeeeee1');
+    assert.equal(kit.songQueue.snapshot().history.at(-1).status, 'failed');
   } finally {
     kit.runtime.off('message', record);
     kit.songQueue.clearQueue(false);
@@ -847,9 +845,9 @@ test('animations: 粉絲條件、鑽石門檻與連擊模式嚴格比對（未�
 });
 
 test('pear: 僅允許本機 loopback 位址並驗證 11 碼 videoId', async () => {
-  const { PearPlayerAdapter } = await import('../dist/main/main.js').catch(() => ({ PearPlayerAdapter: null }));
-  void PearPlayerAdapter;
-  assert.ok(true, 'PearPlayerAdapter 編譯檢查通過');
+  assert.throws(() => new kit.PearPlayerAdapter({ baseUrl: 'https://example.com' }), /loopback/);
+  const adapter = new kit.PearPlayerAdapter({ baseUrl: 'http://127.0.0.1:26538' });
+  assert.equal(await adapter.enqueueVideo('invalid'), false);
 });
 
 test('permissions: 身分矩陣、UNKNOWN 不推定、黑名單優先、主播最高權限', () => {
@@ -1003,5 +1001,7 @@ test('直播安全鎖會阻擋已下載的更新，且禁止離開程式時自�
 
 test('正式留言剖析器接受中英文點歌，保留關鍵字', () => {
   assert.deepEqual(kit.parseCommand('點歌 想你的夜'), { kind: 'request', argument: '想你的夜' });
+  assert.deepEqual(kit.parseCommand('#晴天'), { kind: 'request', argument: '晴天' });
+  assert.deepEqual(kit.parseCommand('#周杰倫 晴天'), { kind: 'request', argument: '周杰倫 晴天' });
   assert.deepEqual(kit.parseCommand('!sr 周杰倫 晴天'), { kind: 'request', argument: '周杰倫 晴天' });
 });

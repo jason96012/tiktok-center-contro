@@ -181,9 +181,13 @@ export class TikTokSimulatorAdapter implements TikTokAdapter {
 
   /* ------- 手動模擬觸發（供「模擬觸發」按鈕與自動化測試使用） ------- */
 
-  emit(type: LiveEventType, options: { viewer?: Partial<Viewer>; comment?: string; giftName?: string; comboCount?: number; diamondCount?: number } = {}): LiveEvent {
+  emit(type: LiveEventType, options: { viewer?: Partial<Viewer>; comment?: string; giftName?: string; comboCount?: number; diamondCount?: number } = {}): LiveEvent & { accepted: boolean } {
     const base = this.pickUser();
-    const viewer: Viewer = { ...base, ...options.viewer, uniqueId: sanitizeUniqueId(options.viewer?.uniqueId ?? base.uniqueId) };
+    const uniqueId = sanitizeUniqueId(options.viewer?.uniqueId ?? base.uniqueId);
+    const viewer: Viewer = {
+      ...(options.viewer?.uniqueId ? { userId: `sim-${uniqueId}`, nickname: uniqueId } : base),
+      ...options.viewer, uniqueId
+    };
     const event: LiveEvent = {
       id: makeEventId([type, viewer.uniqueId, JSON.stringify(options), Date.now(), Math.random()]),
       type,
@@ -205,8 +209,8 @@ export class TikTokSimulatorAdapter implements TikTokAdapter {
     if (type === 'viewer_count') event.viewerCount = options.diamondCount ?? 88;
     if (type === 'like') event.like = { count: 5, total: 100 };
     this.lastEventAt = Date.now();
-    bus.publish(event);
-    return event;
+    const accepted = bus.publish(event);
+    return { ...event, accepted };
   }
 
   /** 壓力測試：一次灌入大量事件，驗證去重、熔斷與佇列保護 */

@@ -182,3 +182,25 @@ test('未帶權杖時 API 與圖層都會被拒絕', async () => {
   const overlay = await fetch(`${origin}/overlay/view.html?type=entry`);
   assert.equal(overlay.status, 403);
 });
+
+test('直播待播圖層隨正式佇列更新，清空待播保留目前播放', async () => {
+  const { overlays, assets } = (await api('/api/bootstrap')).json;
+  const [first, second] = assets.filter((asset) => asset.mime.startsWith('audio/'));
+  assert.ok(first && second);
+  await api('/api/queue/clear', 'POST', {});
+  const context = await browser.newContext();
+  try {
+    const page = await context.newPage();
+    await page.goto(overlays.find((item) => item.kind === 'queue').url);
+    await page.getByText('目前沒有待播歌曲').waitFor();
+    assert.equal((await api('/api/queue/add', 'POST', { assetId: first.id })).json.ok, true);
+    assert.equal((await api('/api/queue/add', 'POST', { assetId: second.id })).json.ok, true);
+    await page.getByText(second.name, { exact: true }).waitFor();
+    await api('/api/queue/clear', 'POST', { waitingOnly: true });
+    await page.getByText('目前沒有待播歌曲').waitFor();
+    assert.equal((await api('/api/queue')).json.queue.current.assetId, first.id);
+  } finally {
+    await api('/api/queue/clear', 'POST', {});
+    await context.close();
+  }
+});

@@ -348,6 +348,60 @@ test('整合：語音測試與語音試聽不會讓服務中斷', async () => {
   assert.equal(typeof preview.body.id, 'string');
 });
 
+test('整合：主播下播保留目前歌曲，再開播從同一首開始', async () => {
+  await api('/api/queue/clear', { method: 'POST', body: {} });
+  await api('/api/assistant/start', { method: 'POST', body: {} });
+  const { assets } = (await api('/api/bootstrap')).body;
+  const [first, second] = assets.filter((asset) => asset.mime.startsWith('audio/'));
+  const add = (assetId) => api('/api/queue/add', { method: 'POST', body: { assetId, mode: 'queue' } });
+  assert.equal((await add(first.id)).body.ok, true);
+  assert.equal((await add(second.id)).body.ok, true);
+  await api('/api/assistant/stop', { method: 'POST', body: {} });
+  const paused = (await api('/api/queue')).body.queue;
+  assert.equal(paused.currentId, null);
+  assert.deepEqual(paused.items.map((item) => [item.assetId, item.status]),
+    [[first.id, 'queued'], [second.id, 'queued']]);
+  await api('/api/assistant/start', { method: 'POST', body: {} });
+  assert.equal((await api('/api/queue')).body.queue.current.assetId, first.id);
+  await api('/api/queue/skip', { method: 'POST', body: {} });
+  assert.equal((await api('/api/queue/previous', { method: 'POST', body: {} })).body.ok, true);
+  const replay = (await api('/api/queue')).body.queue;
+  assert.equal(replay.current.assetId, first.id);
+  assert.ok(replay.items.some((item) => item.assetId === second.id && item.status === 'queued'));
+  await api('/api/queue/clear', { method: 'POST', body: {} });
+});
+
+test('整合：無 Pear 時本機來源仍可搜尋，授權 LRC 才能寫入', async () => {
+  const dashboard = (await api('/api/bootstrap')).body;
+  const local = dashboard.assets.find((asset) => asset.mime.startsWith('audio/'));
+  const result = await api('/api/music/search', { method: 'POST', body: { query: local.name, source: 'local' } });
+  assert.ok(result.body.songs.some((song) => song.assetId === local.id));
+  await api('/api/queue/clear', { method: 'POST', body: {} });
+  await api('/api/queue/add', { method: 'POST', body: { assetId: local.id } });
+  const trackId = (await api('/api/status')).body.nowPlaying.item.id;
+  const body = { trackId, text: '[00:00.00] 測試字幕' };
+  assert.equal((await api('/api/music/lyrics', { method: 'POST', body })).body.ok, false);
+  assert.equal((await api('/api/music/lyrics', { method: 'POST', body: { ...body, authorized: true } })).body.ok, true);
+  assert.equal((await api('/api/music/lyrics', { method: 'POST', body: { trackId, text: '' } })).body.ok, true);
+  await api('/api/queue/clear', { method: 'POST', body: {} });
+});
+
+test('整合：開播準備使用 Pear 狀態，正式模式拒絕注入模擬送禮', async () => {
+  await api('/api/assistant/stop', { method: 'POST', body: {} });
+  await api('/api/settings', { method: 'POST', body: { tiktok: { adapter: 'connector', enabled: false } } });
+  try {
+    const started = await api('/api/start-all', { method: 'POST', body: {} });
+    assert.ok(started.body.notes.some(({ text }) => /Pear/.test(text)));
+    assert.ok(started.body.notes.every(({ text }) => !/未設定 YouTube 金鑰/.test(text)));
+    const event = await api('/api/simulate', { method: 'POST', body: { type: 'gift', giftName: '熊貓' } });
+    assert.equal(event.status, 409);
+  } finally {
+    await api('/api/assistant/stop', { method: 'POST', body: {} });
+    await api('/api/settings', { method: 'POST', body: { tiktok: { adapter: 'simulator', enabled: true } } });
+    await api('/api/assistant/start', { method: 'POST', body: {} });
+  }
+});
+
 test('整合：停止助手會清理狀態', async () => {
   const stopped = await api('/api/assistant/stop', { method: 'POST', body: {} });
   assert.equal(stopped.status, 200);

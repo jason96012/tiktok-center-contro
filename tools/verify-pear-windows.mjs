@@ -64,25 +64,95 @@ try {
   assert.ok(previous && JSON.parse(previous).connected, 'Clean-profile auto-install never connected');
 
   // Search metadata only. The smoke test does not start playback.
-  let search;
-  for (let attempt = 0; attempt < 3; attempt++) {
-    search = await page.evaluate(async () => {
-      const token = new URL(location.href).searchParams.get('t');
-      const response = await fetch('/api/music/search', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', 'x-tla-token': token },
-        body: JSON.stringify({ query: '痴心絕對' })
-      });
-      return response.json();
-    });
-    if (search.ok && search.songs.some((song) => /[痴癡]心[絕绝][對对]/.test(song.title))) break;
-    await delay(2500);
+  async function searchFor(query, titlePattern) {
+    let result;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      result = await page.evaluate(async (query) => {
+        const token = new URL(location.href).searchParams.get('t');
+        const response = await fetch('/api/music/search', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-tla-token': token },
+          body: JSON.stringify({ query })
+        });
+        return response.json();
+      }, query);
+      if (result.ok && result.songs.some((song) => titlePattern.test(song.title))) break;
+      await delay(2500);
+    }
+    assert.equal(result.source, 'pear');
+    assert.ok(result.ok, result.error);
+    const match = result.songs.find((song) => titlePattern.test(song.title));
+    assert.ok(match && /^[\w-]{11}$/.test(match.videoId), `Real Pear search returned no match for ${query}`);
+    console.log(`Pear native Windows search passed: ${query} → ${match.title}`);
   }
-  assert.equal(search.source, 'pear');
-  assert.ok(search.ok, search.error);
-  const match = search.songs.find((song) => /[痴癡]心[絕绝][對对]/.test(song.title));
-  assert.ok(match && /^[\w-]{11}$/.test(match.videoId), 'Real Pear search returned no matching song');
-  console.log(`Pear native Windows search passed: ${match.title} (${match.videoId})`);
+  await searchFor('痴心絕對', /[痴癡]心[絕绝][對对]/);
+  await searchFor('想你的夜', /想你的夜/);
+  await searchFor('周杰倫 晴天', /晴天/);
+  await searchFor('Amazing Grace', /Amazing Grace/i);
+
+  const crashed = spawnSync('powershell.exe', ['-NoProfile', '-Command',
+    `$player = Get-CimInstance Win32_Process -Filter "ParentProcessId = ${app.pid}" | Where-Object Name -eq 'YouTube Music.exe'; if (@($player).Count -ne 1) { exit 2 }; Stop-Process -Id $player.ProcessId -Force -ErrorAction Stop`
+  ], { windowsHide: true, encoding: 'utf8', timeout: 20000 });
+  assert.equal(crashed.status, 0, crashed.stderr || 'Could not identify the managed Pear process');
+  let recovered = false;
+  for (let attempt = 0; attempt < 30; attempt++) {
+    await delay(2000);
+    const { status } = await page.evaluate(async () => {
+      const token = new URL(location.href).searchParams.get('t');
+      return (await fetch('/api/pear/status', { headers: { 'x-tla-token': token } })).json();
+    });
+    if (status.connected && status.restarts > 0) { recovered = true; break; }
+  }
+  assert.ok(recovered, 'Pear did not reconnect after terminating its managed child');
+  console.log('Pear native Windows process crash recovery passed');
+  await searchFor('痴心絕對', /[痴癡]心[絕绝][對对]/);
+
+
+  // A locally generated calibration signal exercises real media playout.
+  const wave = Buffer.alloc(44 + 16000 * 3 * 2);
+  wave.write('RIFF'); wave.writeUInt32LE(wave.length - 8, 4);
+  wave.write('WAVEfmt ', 8); wave.writeUInt32LE(16, 16);
+  wave.writeUInt16LE(1, 20); wave.writeUInt16LE(1, 22);
+  wave.writeUInt32LE(16000, 24); wave.writeUInt32LE(32000, 28);
+  wave.writeUInt16LE(2, 32); wave.writeUInt16LE(16, 34);
+  wave.write('data', 36); wave.writeUInt32LE(wave.length - 44, 40);
+  for (let sample = 0; sample < 48000; sample++) {
+    wave.writeInt16LE(Math.round(900 * Math.sin(sample * 2 * Math.PI * 440 / 16000)), 44 + sample * 2);
+  }
+  const ids = await page.evaluate(async (bytes) => {
+    const token = new URL(location.href).searchParams.get('t');
+    const headers = { 'x-tla-token': token, 'content-type': 'application/octet-stream' };
+    const ids = [];
+    for (const name of ['audit-calibration-a.wav', 'audit-calibration-b.wav']) {
+      bytes[44] = ids.length;
+      const response = await fetch('/api/assets/upload?name=' + name, { method: 'POST', headers, body: new Uint8Array(bytes) });
+      const data = await response.json();
+      if (!data.ok) throw new Error('Calibration asset upload failed');
+      ids.push(data.asset.id);
+    }
+    return ids;
+  }, [...wave]);
+  await page.evaluate(async (ids) => {
+    const token = new URL(location.href).searchParams.get('t');
+    for (const assetId of ids) {
+      const response = await fetch('/api/queue/add', { method: 'POST',
+        headers: { 'x-tla-token': token, 'content-type': 'application/json' },
+        body: JSON.stringify({ assetId, mode: 'queue' }) });
+      if (!(await response.json()).ok) throw new Error('Calibration queue request failed');
+    }
+  }, ids);
+  const audio = context.pages().find((candidate) => new URL(candidate.url()).pathname === '/audio-host.html');
+  assert.ok(audio, 'Packaged Electron audio host missing');
+  await audio.waitForFunction((id) => {
+    const el = document.querySelector('audio');
+    return el && el.currentSrc.includes(id) && !el.paused && el.currentTime > 0.2;
+  }, ids[0], { timeout: 12000 });
+  await audio.waitForFunction((id) => {
+    const el = document.querySelector('audio');
+    return el && el.currentSrc.includes(id) && !el.paused && el.currentTime > 0.2;
+  }, ids[1], { timeout: 12000 });
+  console.log('Packaged Windows audio host played both local calibration assets in order');
+
 } finally {
   await browser?.close().catch(() => {});
   if (app.pid) spawnSync('taskkill.exe', ['/PID', String(app.pid), '/T', '/F'], { stdio: 'ignore' });

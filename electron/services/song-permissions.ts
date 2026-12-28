@@ -350,13 +350,13 @@ export class SongPermissionEngine {
     return this.auditLog.slice(-limit).reverse();
   }
 
-  resetRuntimeState(): void {
+  resetRuntimeState(preserveAudit = false): void {
     this.grants = [];
     this.seenGiftEvents.clear();
     this.giftCooldowns.clear();
     this.commandCooldowns.clear();
     this.voteSkipUsers.clear();
-    this.auditLog = [];
+    if (!preserveAudit) this.auditLog = [];
   }
 }
 

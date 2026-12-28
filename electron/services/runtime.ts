@@ -1,3 +1,6 @@
+import { lyricsProvider } from './lyrics-provider.js';
+import { eligibleRemoteCandidates, localFallbackSongs, searchMusic } from './music-providers.js';
+import { externalPlayer } from './music-player.js';
 import { containsProfanity } from '../../shared/sanitize.js';
 import { randomUUID } from 'node:crypto';
 import type { EffectGroup } from '../../shared/types.js';
@@ -143,11 +146,13 @@ export class Runtime extends EventEmitter {
   /* ---------------------------- 生命週期 ---------------------------- */
 
   async start(): Promise<{ ok: boolean; messages: string[] }> {
+    if (this.stopJob) await this.stopJob;
     if (this.running) return { ok: true, messages: ['直播助手已經在執行中'] };
     const s = settings.get();
     const messages: string[] = [];
     this.startedAt = Date.now();
     this.running = true;
+    const generation = this.voiceGeneration;
     this.wireEvents();
     audioRouter.apply(s.audio);
     if (s.youtube.enabled) void pearManager.start();
@@ -177,19 +182,25 @@ export class Runtime extends EventEmitter {
       messages.push('TikTok 模組已關閉（可在系統設定開啟）');
     }
 
+    if (!this.running || generation !== this.voiceGeneration) return { ok: false, messages: ['已取消開播'] };
+
+    this.defaultPool = [];
+    this.poolCursor = 0;
     // 預設歌單（無人點歌時播放）
     if (s.youtube.enabled && s.youtube.defaultPlaylistUrl) {
       youtube
         .importPlaylist(s.youtube.defaultPlaylistUrl)
         .then((songs) => {
+          if (!this.running || generation !== this.voiceGeneration) return;
           this.defaultPool = songs;
+          if (songs.length && !this.nowPlaying.item) this.playNext();
           if (songs.length) messages.push(`已載入預設歌單 ${songs.length} 首`);
         })
         .catch(() => undefined);
     }
 
     // 音樂播放器
-    if (s.youtube.enabled) this.playNext();
+    if (!this.nowPlaying.item) this.playNext();
 
     // OBS 自動連線
     if (s.obs.enabled) {
@@ -204,10 +215,20 @@ export class Runtime extends EventEmitter {
     return { ok: true, messages };
   }
 
-  async stop(): Promise<void> {
-    if (!this.running) return;
+  private stopJob?: Promise<void>;
+
+  stop(): Promise<void> {
+    return this.stopJob ??= this.stopSession().finally(() => { this.stopJob = undefined; });
+  }
+
+  private async stopSession(): Promise<void> {
+    if (!this.running && !this.nowPlaying.item && !this.activeVoiceId && !tts.stats().queueLength && !animations.stats().active) return;
     this.running = false;
+    this.voiceGeneration += 1;
+    this.musicRequestId = '';
     this.giftedViewers.clear();
+    songPermissions.resetRuntimeState(true);
+    this.events = [];
     this.consecutiveInserts = 0;
     for (const off of this.unsubscribers) off();
     this.unsubscribers = [];
@@ -217,9 +238,12 @@ export class Runtime extends EventEmitter {
       logger.warn('runtime', `中斷連線時發生錯誤：${String(err)}`);
     }
     this.adapter = null;
+    this.adapterStatus = { state: 'idle', detail: '尚未連線' };
     animations.clearAll();
     this.stopPearPlayback();
-    this.voiceGeneration += 1;
+    await this.pearTransition;
+    songQueue.requeueCurrent();
+    this.defaultPool = [];
     this.voiceOptions.clear();
     tts.clearQueue();
     this.emitMessage({ target: 'audio', type: 'voice.stop' });
@@ -323,7 +347,8 @@ export class Runtime extends EventEmitter {
       bus.onEvent((event) => {
         const generation = this.voiceGeneration;
         this.eventDispatch = this.eventDispatch.then(async () => {
-          if (this.running && generation === this.voiceGeneration) await this.handleEvent(event);
+          if (this.running && generation === this.voiceGeneration &&
+            (event.source !== 'simulator' || settings.get().tiktok.adapter === 'simulator')) await this.handleEvent(event);
         }).catch((error) => logger.warn('runtime', `直播事件處理失敗：${String(error)}`));
       })
     );
@@ -523,15 +548,17 @@ export class Runtime extends EventEmitter {
       }
     }
 
+    const generation = this.voiceGeneration;
     let replied = false;
     const handled = await handleCommentCommand({ ...event, comment: commandComment }, {
       searchSongs: async (query) => {
-        const result = await pearManager.searchSongs(query);
+        const result = await searchMusic(query);
         if (!result.ok) this.notify('點歌提示', result.error ?? 'Pear 搜尋暫時無法使用');
-        return result.songs;
+        return eligibleRemoteCandidates(result.songs, Math.min(s.youtube.maxDurationSec || Infinity, policy.maxDurationSec || Infinity));
       },
       lookupVideo: (videoId) => youtube.lookupVideo(videoId),
       addToQueue: (song) => {
+        if (generation !== this.voiceGeneration) return { ok: false, message: '直播工作階段已結束' };
         const result = songQueue.add(song, {
           policy,
           giftPriority,
@@ -573,6 +600,7 @@ export class Runtime extends EventEmitter {
       isAdmin: (uniqueId) => settings.isAdmin(uniqueId),
       isBlacklisted: (uniqueId) => settings.isBlacklisted(uniqueId),
       reply: (text) => {
+        if (generation !== this.voiceGeneration) return;
         replied = true;
         this.speak(text, 'system', { priority: 60 });
         this.notify('指令回應', text);
@@ -581,6 +609,7 @@ export class Runtime extends EventEmitter {
     });
 
     // 點歌後若目前沒有播放中的歌曲，馬上開始播放（否則觀眾會覺得「點了都沒反應」）
+    if (generation !== this.voiceGeneration) return;
     if (handled && event.source === 'tiktok') traceTikTok('runtime.command', 'comment');
     if (handled && !this.nowPlaying.item && songQueue.snapshot().items.length > 0) {
       this.playNext();
@@ -712,11 +741,13 @@ export class Runtime extends EventEmitter {
     this.triedCandidates.clear();
     const s = settings.get();
     let item: QueueItem | null = songQueue.takeNext(s.youtube.enabled);
-    if (!item && s.youtube.enabled && allowDefault && songPermissions.getSettings().queuePolicy.fallbackPlaylistEnabled && this.defaultPool.length > 0) {
-      const song = this.defaultPool[this.poolCursor % this.defaultPool.length]!;
+    const fallback = !item && allowDefault && songPermissions.getSettings().queuePolicy.fallbackPlaylistEnabled
+      ? [...localFallbackSongs(s.youtube.fallbackAssetIds ?? []), ...(s.youtube.enabled ? this.defaultPool : [])] : [];
+    if (!item && fallback.length) {
+      const song = fallback[this.poolCursor % fallback.length]!;
       this.poolCursor += 1;
       const added = songQueue.add(
-        { ...song, requestedBy: undefined, addedAt: Date.now(), source: 'playlist' },
+        { ...song, requestedBy: undefined, addedAt: Date.now(), source: song.assetId ? 'local' : 'playlist' },
         {
           autoApprove: true,
           vipPriority: false,
@@ -768,7 +799,7 @@ export class Runtime extends EventEmitter {
           : { videoId: item.videoId, title: item.title, startSec: positionSec, volume, requestId }
       });
     };
-    if (item.assetId || !pearManager.status().connected) {
+    if (item.assetId || (!pearManager.status().connected && item.source !== 'search')) {
       if (this.pearStopping) void this.pearStopping.then(playInAudioHost);
       else playInAudioHost();
       return;
@@ -780,10 +811,17 @@ export class Runtime extends EventEmitter {
     const { signal } = playback;
     this.pearTransition = this.pearTransition.then(async () => {
       if (signal.aborted) return;
-      const adapter = pearManager.adapter;
-      const selected = await adapter.setVolume(0) && await adapter.selectVideo(item.videoId, signal);
-      if (!selected && !await pearManager.openVideo(item.videoId, signal)) {
-        if (!signal.aborted) this.onAudioHostMessage('music.error', { requestId, message: 'Pear Desktop 無法選取歌曲' });
+      const deadline = Date.now() + 25_000;
+      while (!pearManager.status().connected && !signal.aborted && (pearManager.busy || Date.now() < deadline)) {
+        await new Promise((resolve) => setTimeout(resolve, 650));
+      }
+      if (signal.aborted) return;
+      if (!pearManager.status().connected) {
+        this.onAudioHostMessage('music.error', { requestId, code: 'E_PEAR_UNAVAILABLE', message: 'Pear Desktop 尚未連線' });
+        return;
+      }
+      if (!await externalPlayer.prepare(item.videoId, signal)) {
+        if (!signal.aborted) this.onAudioHostMessage('music.error', { requestId, code: 'E_PEAR_SELECT', message: 'Pear Desktop 無法選取歌曲' });
         return;
       }
       if (!signal.aborted) void this.monitorPearPlayback(item, requestId, signal);
@@ -802,19 +840,32 @@ export class Runtime extends EventEmitter {
   }
 
   private async monitorPearPlayback(item: QueueItem, requestId: string, signal: AbortSignal): Promise<void> {
-    const adapter = pearManager.adapter;
+    const adapter = externalPlayer;
+    let recovered = false;
+    let reconnecting = false;
     let started = false;
     let deadline = Date.now() + 25_000;
     let previous = -1;
     let playingRequested = false;
     while (!signal.aborted) {
-      const state = await adapter.getState();
+      const state = await adapter.state();
       if (signal.aborted) return;
+      if (!state.connected) reconnecting = true;
+      if (reconnecting && state.connected && !recovered) {
+        recovered = true;
+        reconnecting = false;
+        if (await adapter.prepare(item.videoId, signal)) {
+          previous = -1;
+          playingRequested = false;
+          deadline = Date.now() + 25_000;
+          continue;
+        }
+      }
       const position = state.elapsedSeconds ?? 0;
       const duration = state.songDuration ?? item.durationSec;
       if (state.videoId === item.videoId && !playingRequested) {
         playingRequested = true;
-        await adapter.setVolume(this.pearVolume());
+        await adapter.volume(this.pearVolume());
         if (!signal.aborted && this.nowPlaying.status !== 'paused') await adapter.play();
       }
       if (signal.aborted) return;
@@ -828,7 +879,7 @@ export class Runtime extends EventEmitter {
         this.onAudioHostMessage('music.progress', { requestId, positionSec: position, durationSec: duration });
       }
       const remaining = duration - previous;
-      if (started && duration > 0 && remaining <= 2 && (position >= duration - 0.2 || state.videoId !== item.videoId || state.isPaused)) {
+      if (state.connected && started && duration > 0 && remaining <= 2 && (position >= duration - 0.2 || state.videoId !== item.videoId || state.isPaused)) {
         this.stopPearPlayback();
         this.onAudioHostMessage('music.ended', { requestId });
         return;
@@ -836,7 +887,7 @@ export class Runtime extends EventEmitter {
       if (this.nowPlaying.status === 'paused') deadline = Date.now() + 35_000;
       if (Date.now() > deadline) {
         this.stopPearPlayback();
-        this.onAudioHostMessage('music.error', { requestId, message: 'Pear Desktop 播放逾時或已中斷' });
+        this.onAudioHostMessage('music.error', { requestId, code: 'E_PEAR_PLAYBACK', message: 'Pear Desktop 播放逾時或已中斷' });
         return;
       }
       await new Promise((resolve) => setTimeout(resolve, 750));
@@ -855,7 +906,7 @@ export class Runtime extends EventEmitter {
       || Boolean(this.activeVoiceId) || voice.speaking || voice.queueLength > 0;
   }
 
-  skipCurrent(reason = '使用者操作'): void {
+  skipCurrent(reason = '使用者操作', advance = true): void {
     const current = songQueue.current();
     if (current) {
       songQueue.markFinished('skipped');
@@ -866,10 +917,20 @@ export class Runtime extends EventEmitter {
     this.emitMessage({ target: 'audio', type: 'music.stop' });
     this.nowPlaying = { ...this.nowPlaying, item: null, status: 'idle' };
     this.broadcastNowPlaying();
-    this.playNext();
+    if (advance) this.playNext();
+  }
+
+  replayPrevious(): boolean {
+    if (!songQueue.enqueuePrevious(settings.get().youtube.enabled)) return false;
+    this.stopPearPlayback();
+    this.musicRequestId = '';
+    this.emitMessage({ target: 'audio', type: 'music.stop' });
+    this.playNext(false);
+    return true;
   }
 
   pauseMusic(): void {
+    if (!this.nowPlaying.item || this.nowPlaying.status === 'paused') return;
     if (this.pearPlayback) void pearManager.adapter.pause();
     this.emitMessage({ target: 'audio', type: 'music.pause' });
     this.nowPlaying = { ...this.nowPlaying, status: 'paused' };
@@ -877,6 +938,7 @@ export class Runtime extends EventEmitter {
   }
 
   resumeMusic(): void {
+    if (!this.nowPlaying.item || this.nowPlaying.status !== 'paused') return;
     if (this.pearPlayback) void pearManager.adapter.play();
     this.emitMessage({ target: 'audio', type: 'music.resume' });
     if (this.nowPlaying.item) this.nowPlaying = { ...this.nowPlaying, status: 'loading' };
@@ -893,8 +955,9 @@ export class Runtime extends EventEmitter {
   }
 
   private broadcastNowPlaying(): void {
-    this.emitMessage({ target: 'overlay', type: 'nowplaying', data: this.nowPlaying });
-    this.emitMessage({ target: 'ui', type: 'nowplaying', data: this.nowPlaying });
+    const data = this.nowPlayingState();
+    this.emitMessage({ target: 'overlay', type: 'nowplaying', data });
+    this.emitMessage({ target: 'ui', type: 'nowplaying', data });
   }
 
   /** 音訊主機回報的播放狀態 */
@@ -946,7 +1009,7 @@ export class Runtime extends EventEmitter {
         const current = this.nowPlaying.item;
         const currentSettings = settings.get();
         const maxDuration = currentSettings.youtube.maxDurationSec;
-        const next = playback?.code === 101 || playback?.code === 150
+        const next = playback?.code === 101 || playback?.code === 150 || playback?.code === 'E_PEAR_SELECT' || playback?.code === 'E_PEAR_PLAYBACK'
           ? current?.alternatives?.slice(0, 4).find((candidate) =>
               /^[A-Za-z0-9_-]{11}$/.test(candidate.videoId) && !this.triedCandidates.has(candidate.videoId)
               && (maxDuration <= 0 || candidate.durationSec <= maxDuration)
@@ -955,18 +1018,9 @@ export class Runtime extends EventEmitter {
         if (next && current) {
           const item = songQueue.replaceCurrentVideo(next) ?? { ...current, ...next };
           this.nowPlaying = { ...this.nowPlaying, item, status: 'loading', positionSec: 0, durationSec: item.durationSec, errorDetail: undefined };
-          this.notify('點歌', '這個版本禁止嵌入，正在嘗試另一個搜尋結果');
+          this.notify('點歌', '目前版本無法播放，正在嘗試另一個搜尋結果');
           this.broadcastNowPlaying();
           this.sendMusicToHost(item, 0);
-          break;
-        }
-        if ((playback?.code === 101 || playback?.code === 150) && current && /^[A-Za-z0-9_-]{11}$/.test(current.videoId)) {
-          const watchUrl = `https://www.youtube.com/watch?v=${current.videoId}`;
-          const fallbackMsg = `此版本禁止嵌入播放（錯誤 ${playback.code}），已於程式內建 YouTube 官方視窗開啟（${watchUrl}）。`;
-          this.nowPlaying = { ...this.nowPlaying, status: 'paused', errorDetail: fallbackMsg };
-          this.emit('youtube.fallback', { videoId: current.videoId, title: current.title, url: watchUrl });
-          this.notify('點歌備援', fallbackMsg);
-          this.broadcastNowPlaying();
           break;
         }
         songQueue.markFinished('failed', this.lastYoutubeError);
@@ -975,6 +1029,9 @@ export class Runtime extends EventEmitter {
         this.playNext(false);
         break;
       }
+      case 'audio.output.error':
+        this.notify('音訊', '指定的輸出裝置無法使用，音訊主機改用預設裝置');
+        break;
       case 'voice.started':
         if ((data as { id?: string })?.id !== this.activeVoiceId || !this.activeVoiceId) break;
         this.markVoiceStarted();
@@ -1013,7 +1070,8 @@ export class Runtime extends EventEmitter {
   }
 
   nowPlayingState(): NowPlayingState {
-    return { ...this.nowPlaying };
+    const { item, status, positionSec } = this.nowPlaying;
+    return { ...this.nowPlaying, lyric: item && (status === 'playing' || status === 'paused') ? lyricsProvider.line(item, positionSec) : undefined };
   }
 
   youtubeError(): string {
@@ -1138,16 +1196,12 @@ export class Runtime extends EventEmitter {
       },
       youtube: {
         state: s.youtube.enabled ? (pearManager.status().connected || this.nowPlaying.status === 'playing' ? 'connected' : 'idle') : 'disconnected',
-        health: s.youtube.enabled ? (pearManager.status().connected || youtube.hasApiKey() ? 'ok' : 'warn') : 'off',
+        health: s.youtube.enabled ? (pearManager.status().connected ? 'ok' : 'warn') : 'off',
         detail: !s.youtube.enabled
           ? '已關閉'
           : pearManager.status().connected
             ? (this.nowPlaying.item ? `Pear 播放中：${this.nowPlaying.item.title}` : 'Pear Desktop 已連線')
-            : !youtube.hasApiKey()
-              ? '免金鑰點歌：貼網址或影片 ID'
-              : this.nowPlaying.item
-                ? `播放中：${this.nowPlaying.item.title}`
-                : '待機中',
+            : pearManager.status().lastError ?? (pearManager.busy ? 'Pear Desktop 正在初始化' : 'Pear Desktop 尚未連線'),
         quotaUsed: quota.used,
         quotaLimit: quota.limit,
         quotaResetAt: quota.resetAt

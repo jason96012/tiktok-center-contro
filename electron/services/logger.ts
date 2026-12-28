@@ -25,16 +25,19 @@ class Logger {
   private listeners = new Set<(line: LogLine) => void>();
   private fileReady = false;
   private filePath = '';
+  private bytes = 0;
 
   private ensureFile(): void {
-    if (this.fileReady) return;
+    const stamp = new Date().toISOString().slice(0, 10);
+    if (this.fileReady && this.filePath.endsWith(`app-${stamp}.log`)) return;
     try {
       fs.mkdirSync(logsDir(), { recursive: true });
-      const stamp = new Date().toISOString().slice(0, 10);
       this.filePath = path.join(logsDir(), `app-${stamp}.log`);
       const stat = fs.existsSync(this.filePath) ? fs.statSync(this.filePath) : null;
-      if (stat && stat.size > MAX_FILE_BYTES) {
+      this.bytes = stat?.size ?? 0;
+      if (this.bytes > MAX_FILE_BYTES) {
         fs.renameSync(this.filePath, `${this.filePath}.1`);
+        this.bytes = 0;
       }
       this.fileReady = true;
     } catch {
@@ -58,7 +61,14 @@ class Logger {
     this.ensureFile();
     if (this.fileReady) {
       try {
-        fs.appendFileSync(this.filePath, `${new Date(line.ts).toISOString()} [${level}] [${scope}] ${safe}\n`);
+        const payload = `${new Date(line.ts).toISOString()} [${level}] [${scope}] ${safe}\n`;
+        const length = Buffer.byteLength(payload);
+        if (this.bytes > 0 && this.bytes + length > MAX_FILE_BYTES) {
+          fs.renameSync(this.filePath, `${this.filePath}.1`);
+          this.bytes = 0;
+        }
+        fs.appendFileSync(this.filePath, payload);
+        this.bytes += length;
       } catch {
         this.fileReady = false;
       }
